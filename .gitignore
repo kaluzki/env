@@ -3,6 +3,7 @@
 !/bin
 !/examples
 
+!/.env.example
 !/.gitignore
 !/compose.yml
 !/LICENSE

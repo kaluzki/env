@@ -151,7 +151,11 @@ services:
       - letsencrypt:/letsencrypt
       - tls:/run/tls:ro
     environment:
-      - TZ=${ENV_TZ:-Europe/Berlin}
+      TZ: ${ENV_TZ:-Europe/Berlin}
+      CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:-}
+      NETCUP_CUSTOMER_NUMBER: ${NETCUP_CUSTOMER_NUMBER:-}
+      NETCUP_API_KEY: ${NETCUP_API_KEY:-}
+      NETCUP_API_PASSWORD: ${NETCUP_API_PASSWORD:-}
     command:
       # https://doc.traefik.io/traefik/operations/api/
       - --api=true
@@ -182,11 +186,27 @@ services:
       - --entrypoints.80.http.redirections.entrypoint.scheme=https
       - --entrypoints.80.http.redirections.entrypoint.permanent=true
       - --entrypoints.443.address=:443
+      - --entrypoints.443.http.tls=true
+      - --entrypoints.443.http.tls.certResolver=${ENV_CERT_RESOLVER:-ca}
+      # https://doc.traefik.io/traefik/https/acme/
+      # Local step-ca resolver (default)
+      - --certificatesresolvers.ca.acme.caserver=https://ca:9000/acme/acme/directory
+      - --certificatesresolvers.ca.acme.storage=/letsencrypt/acme-ca.json
+      - --certificatesresolvers.ca.acme.tlsChallenge=true
+      # Let's Encrypt HTTP-01 resolver
+      - --certificatesresolvers.letsencrypt.acme.email=${ENV_ACME_EMAIL:-}
       - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
       - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=80
-      - --certificatesresolvers.ca.acme.caserver=https://ca:9000/acme/acme/directory
-      #      - --certificatesresolvers.ca.acme.email=ignore@localhost
-      - --certificatesresolvers.ca.acme.tlsChallenge=true
+      # Let's Encrypt DNS-01 resolver (Cloudflare)
+      - --certificatesresolvers.cloudflare.acme.email=${ENV_ACME_EMAIL:-}
+      - --certificatesresolvers.cloudflare.acme.storage=/letsencrypt/acme-cloudflare.json
+      - --certificatesresolvers.cloudflare.acme.dnschallenge=true
+      - --certificatesresolvers.cloudflare.acme.dnschallenge.provider=cloudflare
+      # Let's Encrypt DNS-01 resolver (Netcup)
+      - --certificatesresolvers.netcup.acme.email=${ENV_ACME_EMAIL:-}
+      - --certificatesresolvers.netcup.acme.storage=/letsencrypt/acme-netcup.json
+      - --certificatesresolvers.netcup.acme.dnschallenge=true
+      - --certificatesresolvers.netcup.acme.dnschallenge.provider=netcup
       # https://doc.traefik.io/traefik/routing/overview/#rootcas
       - --serversTransport.rootCAs=/run/tls/traefik-ca.crt
     labels:
@@ -194,7 +214,7 @@ services:
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.service=api@internal
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.entrypoints=443
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.tls=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.tls.certresolver=letsencrypt
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.tls.certresolver=${ENV_CERT_RESOLVER:-ca}
       # https://traefik.app.localhost/
       # - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.rule=Host(`traefik.${ENV_DOMAIN:-app.localhost}`)
       # https://app.localhost/traefik/
@@ -231,7 +251,7 @@ services:
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.service=prometheus
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.entrypoints=443
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.tls=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.tls.certresolver=letsencrypt
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.tls.certresolver=${ENV_CERT_RESOLVER:-ca}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.rule=Host(`${ENV_DOMAIN:-app.localhost}`) && PathPrefix(`/prometheus`)
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.middlewares=${COMPOSE_PROJECT_NAME}-auth
 
@@ -546,7 +566,7 @@ services:
       - traefik.enable=true
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.entrypoints=443
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls.certresolver=letsencrypt
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls.certresolver=${ENV_CERT_RESOLVER:-ca}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.rule=${ENV_PMA_TR_RULE:-Host(`${ENV_PMA_TR_HOST:-${ENV_DOMAIN:-app.localhost}}`) && PathPrefix(`/pma`)}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.middlewares=${ENV_PMA_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-pma-path}
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-pma-path.stripprefix.prefixes=/pma
@@ -566,7 +586,7 @@ services:
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.service=${COMPOSE_PROJECT_NAME}-mailhog
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.entrypoints=443
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.tls=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.tls.certresolver=letsencrypt
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.tls.certresolver=${ENV_CERT_RESOLVER:-ca}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.rule=${ENV_MAILHOG_TR_RULE:-Host(`${ENV_MAILHOG_TR_HOST:-${ENV_DOMAIN:-app.localhost}}`) && PathPrefix(`/mailhog`)}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.middlewares=${ENV_MAILHOG_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-mailhog-path}
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-mailhog-path.stripprefix.prefixes=/mailhog
