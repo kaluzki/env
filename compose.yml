@@ -1,6 +1,48 @@
 # bin/up --profile=mysql
 # bin/install-root-ca --all
 
+# ==============================================================================
+# Reusable YAML Anchors
+# ==============================================================================
+x-restart-policy: &restart-policy
+  restart: unless-stopped
+
+x-default-network: &default-network
+  networks:
+    - default
+
+x-optional-service: &optional-service
+  profiles:
+    - _
+  <<: *restart-policy
+
+x-tz-volumes: &tz-volumes
+  - &tz-localtime /etc/localtime:/etc/localtime:ro
+  - &tz-timezone /etc/timezone:/etc/timezone:ro
+
+x-db-client: &db-client
+  profiles:
+    - _
+  <<: *default-network
+  command:
+    - bash
+  restart: "no"
+  volumes: *tz-volumes
+
+x-mysql-env: &mysql-env
+  MYSQL_USER: ${MYSQL_USER:-mysql}
+  MYSQL_PASSWORD: ${MYSQL_PASSWORD:-root}
+  MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
+
+x-traefik-labels: &traefik-labels
+  - &traefik-enable traefik.enable=true
+  # see https://doc.traefik.io/traefik/middlewares/http/basicauth/
+  # sudo apt install -y apache2-utils
+  # htpasswd -nB admin
+  # escape '$' with '$$' in compose.yml
+  # admin/admin
+  - &traefik-basicauth traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-auth.basicauth.users=${ENV_AUTH:-admin:$$2y$$05$$yrOjlUeRyiwyOhg8mR42HuJeuQXJdZOFcwgHk3eDU5vD5E2AzyaDa}
+
 volumes:
   step:
   tls:
@@ -24,10 +66,8 @@ networks:
 services:
 
   tunnel:
-    profiles:
-      - _
+    <<: *optional-service
     image: cloudflare/cloudflared
-    restart: unless-stopped
     hostname: tunnel.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
     networks:
       default:
@@ -39,6 +79,7 @@ services:
 
   init:
 #    profiles: [_]
+    <<: *default-network
     image: smallstep/step-ca:latest
     user: root
     volumes:
@@ -54,8 +95,10 @@ services:
 
   ca:
 #    profiles: [_]
+    <<:
+      - *restart-policy
+      - *default-network
     image: smallstep/step-ca:latest
-    restart: unless-stopped
     depends_on:
       init:
         condition: service_completed_successfully
@@ -91,8 +134,10 @@ services:
   # docker compose run --rm --entrypoint=bash default-cert
   default-cert:
 #    profiles: [_]
+    <<:
+      - *restart-policy
+      - *default-network
     image: smallstep/step-ca:latest
-    restart: unless-stopped
     depends_on:
       ca:
         condition: service_healthy
@@ -133,11 +178,11 @@ services:
 
   traefik:
 #    profiles: [_]
+    <<: *restart-policy
     image: traefik:3
     depends_on:
       default-cert:
         condition: service_healthy
-    restart: unless-stopped
     hostname: traefik.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
     networks:
       default:
@@ -211,24 +256,20 @@ services:
       # https://doc.traefik.io/traefik/routing/overview/#rootcas
       - --serversTransport.rootCAs=/run/tls/traefik-ca.crt
     labels:
-      - traefik.enable=true
+      - *traefik-enable
+      - *traefik-basicauth
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.service=api@internal
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.tls.certresolver=${ENV_TRAEFIK_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
       # see https://doc.traefik.io/traefik/middlewares/http/stripprefixregex/
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-traefik-path.replacepathregex.regex=^/traefik/$
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-traefik-path.replacepathregex.replacement=/traefik
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.middlewares=${ENV_TRAEFIK_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-traefik-path}
-      # see https://doc.traefik.io/traefik/middlewares/http/basicauth/
-      # sudo apt install -y apache2-utils
-      # htpasswd -nB admin
-      # escape '$' with '$$' in compose.yml
-      # admin/admin
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-auth.basicauth.users=${ENV_AUTH:-admin:$$2y$$05$$yrOjlUeRyiwyOhg8mR42HuJeuQXJdZOFcwgHk3eDU5vD5E2AzyaDa}
 
 
   prometheus:
     profiles:
       - _
+    <<: *default-network
     image: prom/prometheus:v2.46.0
     container_name: prometheus
     volumes:
@@ -241,23 +282,21 @@ services:
       - --storage.tsdb.retention.size=256MB
       - --web.external-url=/prometheus/
     labels:
-      - traefik.enable=true
+      - *traefik-enable
       - traefik.http.services.${COMPOSE_PROJECT_NAME}-prometheus.loadbalancer.server.port=9090
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.tls.certresolver=${ENV_PROMETHEUS_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.middlewares=${ENV_PROMETHEUS_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth}
 
   mariadb-11:
-    profiles:
-      - _
+    <<: *optional-service
     image: mariadb:11
-    restart: unless-stopped
     hostname: mariadb-11.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
     networks:
       default:
         ipv4_address: 172.22.${ENV_NET:-0}.102
     volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
+      - *tz-localtime
+      - *tz-timezone
       - mariadb-11:/var/lib/mysql
     environment:
       MARIADB_USER: ${MARIADB_USER:-${MYSQL_USER:-mysql}}
@@ -268,8 +307,7 @@ services:
 
 
   mariadb-11-client:
-    profiles:
-      - _
+    <<: *db-client
     build:
       dockerfile_inline: |-
         FROM mariadb:11
@@ -316,41 +354,29 @@ services:
         EOR
 
         RUN chmod +x /usr/local/sbin/*
-    command:
-      - bash
-    restart: no
     hostname: mariadb-11-client
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     environment:
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}
 
 
   mysql-8:
-    profiles:
-      - _
+    <<: *optional-service
     image: mysql:8
-    restart: unless-stopped
     hostname: mysql-8.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
     networks:
       default:
         ipv4_address: 172.22.${ENV_NET:-0}.103
     volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
+      - *tz-localtime
+      - *tz-timezone
       - mysql-8:/var/lib/mysql
-    environment:
-      MYSQL_USER: ${MYSQL_USER:-mysql}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-root}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
+    environment: *mysql-env
     ports:
       - ${ENV_MYSQL8_PORT:-127.0.0.3:3306}:3306/tcp
 
 
   mysql-8-client:
-    profiles:
-      - _
+    <<: *db-client
     build:
       dockerfile_inline: |-
         FROM mysql:8
@@ -397,25 +423,19 @@ services:
         EOR
 
         RUN chmod +x /usr/local/sbin/*
-    command:
-      - bash
-    restart: no
     hostname: mysql-8-client
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
 
 
   mysql-5-cert:
-    profiles:
-      - _
+    <<:
+      - *optional-service
+      - *default-network
     depends_on:
       ca:
         condition: service_healthy
     image: smallstep/step-ca:latest
-    restart: unless-stopped
     user: root
     volumes:
       - step:/home/step
@@ -443,8 +463,7 @@ services:
 
 
   mysql-5-client:
-    profiles:
-      - _
+    <<: *db-client
     # for arm architecture set
     # ENV_MYSQL5_IMAGE=biarms/mysql:5.7
     build:
@@ -493,21 +512,13 @@ services:
         EOR
 
         RUN chmod +x /usr/local/sbin/*
-    command:
-      - bash
-    restart: no
     hostname: mysql-5-client
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
 
   mysql-5:
-    profiles:
-      - _
+    <<: *optional-service
     image: ${ENV_MYSQL5_IMAGE:-mysql:5}
-    restart: unless-stopped
     hostname: mysql-5.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
     networks:
       default:
@@ -516,14 +527,11 @@ services:
       mysql-5-cert:
         condition: service_healthy
     volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
+      - *tz-localtime
+      - *tz-timezone
       - mysql-5:/var/lib/mysql
       - tls:/run/tls
-    environment:
-      MYSQL_USER: ${MYSQL_USER:-mysql}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-root}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
+    environment: *mysql-env
     command:
       - --ssl
       - --tls-version=TLSv1.2,TLSv1.3
@@ -535,50 +543,43 @@ services:
       - ${ENV_MYSQL5_PORT:-127.0.0.2:3306}:3306/tcp
 
   pma:
-    profiles:
-      - _
+    <<: *optional-service
     image: phpmyadmin:5
-    restart: unless-stopped
     hostname: pma.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
     networks:
       default:
         ipv4_address: 172.22.${ENV_NET:-0}.105
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
+    volumes: *tz-volumes
     environment:
+      <<: *mysql-env
       MYSQL_USER: ${MYSQL_USER:-root}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-root}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
       PMA_HOSTS: mysql-5,mysql-8,mariadb-11
       PMA_ABSOLUTE_URI: https://${ENV_PMA_TR_HOST:-${ENV_DOMAIN:-app.localhost}}${ENV_PMA_TR_PATH:-/pma}
     #      PMA_ARBITRARY: ${PMA_ARBITRARY:-1}
     labels:
-      - traefik.enable=true
+      - *traefik-enable
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls.certresolver=${ENV_PMA_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.middlewares=${ENV_PMA_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-pma-path}
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-pma-path.stripprefix.prefixes=/pma
 
   mailhog:
-    profiles:
-      - _
+    <<: *optional-service
     image: mailhog/mailhog:v1.0.1
-    restart: unless-stopped
     hostname: mailhog.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
     networks:
       default:
         ipv4_address: 172.22.${ENV_NET:-0}.106
     labels:
-      - traefik.enable=true
+      - *traefik-enable
       - traefik.http.services.${COMPOSE_PROJECT_NAME}-mailhog.loadbalancer.server.port=8025
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.tls.certresolver=${ENV_MAILHOG_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.middlewares=${ENV_MAILHOG_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-mailhog-path}
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-mailhog-path.stripprefix.prefixes=/mailhog
 
   mail:
-    profiles:
-      - _
-    restart: unless-stopped
+    <<:
+      - *optional-service
+      - *default-network
     image: mailserver/docker-mailserver:14
     hostname: ${ENV_MAIL_DOMAIN:-mail.${ENV_DOMAIN:-app.localhost}}
     ports:
@@ -588,8 +589,8 @@ services:
       - "993:${ENV_MAIL_PORT_993:-993}"
     volumes:
       - letsencrypt:/etc/letsencrypt
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
+      - *tz-localtime
+      - *tz-timezone
       # https://docker-mailserver.github.io/docker-mailserver/edge/config/advanced/optional-config/
       - ${ENV_MAIL_VOLUME_CONFIG:-/mail/config:/tmp/docker-mailserver}
       - ${ENV_MAIL_VOLUME_STORAGE:-/mail/storage:/var/mail}
