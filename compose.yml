@@ -177,6 +177,7 @@ services:
       # https://doc.traefik.io/traefik/providers/docker/
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
+      - '--providers.docker.defaultRule=Host(`${ENV_DOMAIN:-app.localhost}`) && PathPrefix(`/{{ index .Labels "com.docker.compose.service" }}`)'
       # https://doc.traefik.io/traefik/providers/file/
       - --providers.file.directory=/traefik
       - --providers.file.watch=true
@@ -212,13 +213,7 @@ services:
     labels:
       - traefik.enable=true
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.service=api@internal
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.entrypoints=443
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.tls=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.tls.certresolver=${ENV_CERT_RESOLVER:-ca}
-      # https://traefik.app.localhost/
-      # - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.rule=Host(`traefik.${ENV_DOMAIN:-app.localhost}`)
-      # https://app.localhost/traefik/
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.rule=${ENV_TRAEFIK_TR_RULE:-Host(`${ENV_DOMAIN:-app.localhost}`) && (PathPrefix(`/traefik`))}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.tls.certresolver=${ENV_TRAEFIK_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
       # see https://doc.traefik.io/traefik/middlewares/http/stripprefixregex/
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-traefik-path.replacepathregex.regex=^/traefik/$
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-traefik-path.replacepathregex.replacement=/traefik
@@ -248,12 +243,8 @@ services:
     labels:
       - traefik.enable=true
       - traefik.http.services.${COMPOSE_PROJECT_NAME}-prometheus.loadbalancer.server.port=9090
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.service=prometheus
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.entrypoints=443
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.tls=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.tls.certresolver=${ENV_CERT_RESOLVER:-ca}
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.rule=Host(`${ENV_DOMAIN:-app.localhost}`) && PathPrefix(`/prometheus`)
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.middlewares=${COMPOSE_PROJECT_NAME}-auth
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.tls.certresolver=${ENV_PROMETHEUS_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.middlewares=${ENV_PROMETHEUS_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth}
 
   mariadb-11:
     profiles:
@@ -564,10 +555,7 @@ services:
     #      PMA_ARBITRARY: ${PMA_ARBITRARY:-1}
     labels:
       - traefik.enable=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.entrypoints=443
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls.certresolver=${ENV_CERT_RESOLVER:-ca}
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.rule=${ENV_PMA_TR_RULE:-Host(`${ENV_PMA_TR_HOST:-${ENV_DOMAIN:-app.localhost}}`) && PathPrefix(`/pma`)}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls.certresolver=${ENV_PMA_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.middlewares=${ENV_PMA_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-pma-path}
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-pma-path.stripprefix.prefixes=/pma
 
@@ -583,11 +571,7 @@ services:
     labels:
       - traefik.enable=true
       - traefik.http.services.${COMPOSE_PROJECT_NAME}-mailhog.loadbalancer.server.port=8025
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.service=${COMPOSE_PROJECT_NAME}-mailhog
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.entrypoints=443
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.tls=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.tls.certresolver=${ENV_CERT_RESOLVER:-ca}
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.rule=${ENV_MAILHOG_TR_RULE:-Host(`${ENV_MAILHOG_TR_HOST:-${ENV_DOMAIN:-app.localhost}}`) && PathPrefix(`/mailhog`)}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.tls.certresolver=${ENV_MAILHOG_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.middlewares=${ENV_MAILHOG_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-mailhog-path}
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-mailhog-path.stripprefix.prefixes=/mailhog
 
