@@ -39,7 +39,7 @@ x-traefik-labels: &traefik-labels
   # see https://doc.traefik.io/traefik/middlewares/http/basicauth/
   # sudo apt install -y apache2-utils
   # htpasswd -nB admin
-  # escape '$' with '$$' in compose.yml
+  # escape '$' with '$$' in docker-compose.yml
   # admin/admin
   - &traefik-basicauth traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-auth.basicauth.users=${ENV_AUTH:-admin:$$2y$$05$$yrOjlUeRyiwyOhg8mR42HuJeuQXJdZOFcwgHk3eDU5vD5E2AzyaDa}
 
@@ -197,64 +197,48 @@ services:
       - tls:/run/tls:ro
     environment:
       TZ: ${ENV_TZ:-Europe/Berlin}
-      CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:-}
-      NETCUP_CUSTOMER_NUMBER: ${NETCUP_CUSTOMER_NUMBER:-}
-      NETCUP_API_KEY: ${NETCUP_API_KEY:-}
-      NETCUP_API_PASSWORD: ${NETCUP_API_PASSWORD:-}
-    command:
+      # Static configuration via TRAEFIK_* environment variables so DNS overlays
+      # (docker/dns-cloudflare.yml, docker/dns-netcup.yml) merge cleanly.
       # https://doc.traefik.io/traefik/operations/api/
-      - --api=true
-      - --api.dashboard=true
-      - --api.insecure=false
-      - --api.basePath=/traefik
-      #- --api.debug=true
+      TRAEFIK_API: "true"
+      TRAEFIK_API_DASHBOARD: "true"
+      TRAEFIK_API_INSECURE: "false"
+      TRAEFIK_API_BASEPATH: /traefik
+      #TRAEFIK_API_DEBUG: "true"
       # https://doc.traefik.io/traefik/observability/logs/
-      - --log.level=WARN
+      TRAEFIK_LOG_LEVEL: WARN
       # https://doc.traefik.io/traefik/observability/access-logs/
-      - --accesslog=true
-      - --accesslog.fields.names.StartUTC=drop
+      TRAEFIK_ACCESSLOG: "true"
+      TRAEFIK_ACCESSLOG_FIELDS_NAMES_STARTUTC: drop
       # https://doc.traefik.io/traefik/observability/metrics/prometheus/
-      - --metrics.prometheus=true
-      - --metrics.prometheus.addrouterslabels=true
-      # https://doc.traefik.io/traefik/observability/tracing/overview/
-      #- --tracing=true
-      #- --tracing.datadog=true
+      TRAEFIK_METRICS_PROMETHEUS: "true"
+      TRAEFIK_METRICS_PROMETHEUS_ADDROUTERSLABELS: "true"
       # https://doc.traefik.io/traefik/providers/docker/
-      - --providers.docker=true
-      - --providers.docker.exposedbydefault=false
-      - '--providers.docker.defaultRule=Host(`${ENV_DOMAIN:-app.localhost}`) && PathPrefix(`/{{ index .Labels "com.docker.compose.service" }}`)'
+      TRAEFIK_PROVIDERS_DOCKER: "true"
+      TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT: "false"
+      TRAEFIK_PROVIDERS_DOCKER_DEFAULTRULE: 'Host(`${ENV_DOMAIN:-app.localhost}`) && PathPrefix(`/{{ index .Labels "com.docker.compose.service" }}`)'
       # https://doc.traefik.io/traefik/providers/file/
-      - --providers.file.directory=/traefik
-      - --providers.file.watch=true
+      TRAEFIK_PROVIDERS_FILE_DIRECTORY: /traefik
+      TRAEFIK_PROVIDERS_FILE_WATCH: "true"
       # https://doc.traefik.io/traefik/middlewares/http/redirectscheme/
-      - --entrypoints.80.address=:80
-      - --entrypoints.80.http.redirections.entrypoint.to=:443
-      - --entrypoints.80.http.redirections.entrypoint.scheme=https
-      - --entrypoints.80.http.redirections.entrypoint.permanent=true
-      - --entrypoints.443.address=:443
-      - --entrypoints.443.http.tls=true
-      - --entrypoints.443.http.tls.certResolver=${ENV_CERT_RESOLVER:-ca}
+      TRAEFIK_ENTRYPOINTS_80_ADDRESS: :80
+      TRAEFIK_ENTRYPOINTS_80_HTTP_REDIRECTIONS_ENTRYPOINT_TO: :443
+      TRAEFIK_ENTRYPOINTS_80_HTTP_REDIRECTIONS_ENTRYPOINT_SCHEME: https
+      TRAEFIK_ENTRYPOINTS_80_HTTP_REDIRECTIONS_ENTRYPOINT_PERMANENT: "true"
+      TRAEFIK_ENTRYPOINTS_443_ADDRESS: :443
+      TRAEFIK_ENTRYPOINTS_443_HTTP_TLS: "true"
+      TRAEFIK_ENTRYPOINTS_443_HTTP_TLS_CERTRESOLVER: ${ENV_CERT_RESOLVER:-ca}
       # https://doc.traefik.io/traefik/https/acme/
       # Local step-ca resolver (default)
-      - --certificatesresolvers.ca.acme.caserver=https://ca:9000/acme/acme/directory
-      - --certificatesresolvers.ca.acme.storage=/letsencrypt/acme-ca.json
-      - --certificatesresolvers.ca.acme.tlsChallenge=true
+      TRAEFIK_CERTIFICATESRESOLVERS_CA_ACME_CASERVER: https://ca:9000/acme/acme/directory
+      TRAEFIK_CERTIFICATESRESOLVERS_CA_ACME_STORAGE: /letsencrypt/acme-ca.json
+      TRAEFIK_CERTIFICATESRESOLVERS_CA_ACME_TLSCHALLENGE: "true"
       # Let's Encrypt HTTP-01 resolver
-      - --certificatesresolvers.letsencrypt.acme.email=${ENV_ACME_EMAIL:-}
-      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
-      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=80
-      # Let's Encrypt DNS-01 resolver (Cloudflare)
-      - --certificatesresolvers.cloudflare.acme.email=${ENV_ACME_EMAIL:-}
-      - --certificatesresolvers.cloudflare.acme.storage=/letsencrypt/acme-cloudflare.json
-      - --certificatesresolvers.cloudflare.acme.dnschallenge=true
-      - --certificatesresolvers.cloudflare.acme.dnschallenge.provider=cloudflare
-      # Let's Encrypt DNS-01 resolver (Netcup)
-      - --certificatesresolvers.netcup.acme.email=${ENV_ACME_EMAIL:-}
-      - --certificatesresolvers.netcup.acme.storage=/letsencrypt/acme-netcup.json
-      - --certificatesresolvers.netcup.acme.dnschallenge=true
-      - --certificatesresolvers.netcup.acme.dnschallenge.provider=netcup
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL: ${ENV_ACME_EMAIL:-}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE: /letsencrypt/acme.json
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_HTTPCHALLENGE_ENTRYPOINT: "80"
       # https://doc.traefik.io/traefik/routing/overview/#rootcas
-      - --serversTransport.rootCAs=/run/tls/traefik-ca.crt
+      TRAEFIK_SERVERSTRANSPORT_ROOTCAS: /run/tls/traefik-ca.crt
     labels:
       - *traefik-enable
       - *traefik-basicauth

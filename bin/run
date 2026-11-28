@@ -5,7 +5,7 @@
 # ~/apps/env/bin/run mysql-5-client
 # cat stage_db_1/*.sql local_db_1/*.sql | env-db stage_db_1
 
-docker compose -f $(dirname "$0")/../compose.yml run \
+docker compose -f $(dirname "$0")/../docker-compose.yml run \
   --rm -it \
   -u $(id -u):$(id -g) \
   -v $(pwd):/app -w /app \

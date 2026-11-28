@@ -1,10 +1,11 @@
 /*
 
 !/bin
+!/docker
 !/examples
 
 !/.env.example
 !/.gitignore
-!/compose.yml
+!/docker-compose.yml
 !/LICENSE
 !/README.md

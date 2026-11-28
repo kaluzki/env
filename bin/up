@@ -1,4 +1,57 @@
 #!/usr/bin/env bash
 
-docker compose "$@" up -d --remove-orphans
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="$ROOT_DIR/.env"
+
+read_env_var() {
+  local key="$1"
+  [[ -f "$ENV_FILE" ]] || return 0
+  local line value
+  line="$(grep -E "^[[:space:]]*${key}=" "$ENV_FILE" | tail -n 1 || true)"
+  [[ -n "$line" ]] || return 0
+  value="${line#*=}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [[ ( "$value" == \"*\" && "$value" == *\" ) || ( "$value" == \'*\' && "$value" == *\' ) ]]; then
+    value="${value:1:${#value}-2}"
+  fi
+  printf '%s' "$value"
+}
+
+compose_file="${COMPOSE_FILE:-}"
+if [[ -z "$compose_file" ]]; then
+  compose_file="$(read_env_var COMPOSE_FILE)"
+fi
+
+path_sep="${COMPOSE_PATH_SEPARATOR:-}"
+if [[ -z "$path_sep" ]]; then
+  path_sep="$(read_env_var COMPOSE_PATH_SEPARATOR)"
+fi
+path_sep="${path_sep:-:}"
+
+compose_args=()
+if [[ -n "$compose_file" ]]; then
+  IFS="$path_sep" read -r -a files <<< "$compose_file"
+  for file in "${files[@]}"; do
+    [[ -n "$file" ]] || continue
+    if [[ -f "$file" ]]; then
+      compose_args+=(-f "$file")
+    elif [[ -f "$ROOT_DIR/$file" ]]; then
+      compose_args+=(-f "$ROOT_DIR/$file")
+    else
+      echo "Warning: skipping missing compose file: $file" >&2
+    fi
+  done
+
+  if [[ ${#compose_args[@]} -eq 0 ]]; then
+    echo "Error: none of the files in COMPOSE_FILE exist: $compose_file" >&2
+    exit 1
+  fi
+
+  unset COMPOSE_FILE
+fi
+
+docker compose "${compose_args[@]}" "$@" up -d --remove-orphans
 # bin/up --profile=env

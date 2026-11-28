@@ -1,0 +1,14 @@
+# Cloudflare DNS-01 ACME certificate resolver overlay for Traefik
+# Activate via .env:
+#   COMPOSE_FILE=docker-compose.yml:docker/dns-cloudflare.yml
+#   ENV_CERT_RESOLVER=cloudflare
+#   CF_DNS_API_TOKEN=<your-api-token>
+
+services:
+  traefik:
+    environment:
+      CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:-}
+      TRAEFIK_CERTIFICATESRESOLVERS_CLOUDFLARE_ACME_EMAIL: ${ENV_ACME_EMAIL:-}
+      TRAEFIK_CERTIFICATESRESOLVERS_CLOUDFLARE_ACME_STORAGE: /letsencrypt/acme-cloudflare.json
+      TRAEFIK_CERTIFICATESRESOLVERS_CLOUDFLARE_ACME_DNSCHALLENGE: "true"
+      TRAEFIK_CERTIFICATESRESOLVERS_CLOUDFLARE_ACME_DNSCHALLENGE_PROVIDER: cloudflare

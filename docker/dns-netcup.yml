@@ -1,0 +1,18 @@
+# Netcup DNS-01 ACME certificate resolver overlay for Traefik
+# Activate via .env:
+#   COMPOSE_FILE=docker-compose.yml:docker/dns-netcup.yml
+#   ENV_CERT_RESOLVER=netcup
+#   NETCUP_CUSTOMER_NUMBER=<your-customer-number>
+#   NETCUP_API_KEY=<your-api-key>
+#   NETCUP_API_PASSWORD=<your-api-password>
+
+services:
+  traefik:
+    environment:
+      NETCUP_CUSTOMER_NUMBER: ${NETCUP_CUSTOMER_NUMBER:-}
+      NETCUP_API_KEY: ${NETCUP_API_KEY:-}
+      NETCUP_API_PASSWORD: ${NETCUP_API_PASSWORD:-}
+      TRAEFIK_CERTIFICATESRESOLVERS_NETCUP_ACME_EMAIL: ${ENV_ACME_EMAIL:-}
+      TRAEFIK_CERTIFICATESRESOLVERS_NETCUP_ACME_STORAGE: /letsencrypt/acme-netcup.json
+      TRAEFIK_CERTIFICATESRESOLVERS_NETCUP_ACME_DNSCHALLENGE: "true"
+      TRAEFIK_CERTIFICATESRESOLVERS_NETCUP_ACME_DNSCHALLENGE_PROVIDER: netcup
