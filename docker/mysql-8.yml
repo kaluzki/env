@@ -1,0 +1,84 @@
+# MySQL 8 database & CLI client overlay
+# Activate via .env:
+#   COMPOSE_FILE=docker-compose.yml:docker/mysql-8.yml
+
+volumes:
+  mysql-8:
+
+services:
+  mysql-8:
+    image: mysql:8
+    restart: unless-stopped
+    hostname: mysql-8.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
+    networks:
+      default:
+        ipv4_address: 172.22.${ENV_NET:-0}.103
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - mysql-8:/var/lib/mysql
+    environment:
+      MYSQL_USER: ${MYSQL_USER:-mysql}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-root}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
+    ports:
+      - ${ENV_MYSQL8_PORT:-127.0.0.3:3306}:3306/tcp
+
+  mysql-8-client:
+    profiles:
+      - _
+    command:
+      - bash
+    restart: "no"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+    build:
+      dockerfile_inline: |-
+        FROM mysql:8
+
+        RUN cat > /usr/local/sbin/env-prepare <<EOR
+        #!/usr/bin/env bash
+        cat > /tmp/my.extra.cnf <<EOF
+        [client]
+        host=mysql-8
+        user=root
+        password=\$${MYSQL_ROOT_PASSWORD}
+        EOF
+        EOR
+
+        RUN cat > /usr/local/sbin/env-db <<EOR
+        #!/usr/bin/env bash
+        env-prepare
+        mysql --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
+        EOR
+
+        RUN cat > /usr/local/sbin/env-dump <<EOR
+        #!/usr/bin/env bash
+        env-prepare
+        mysqldump --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
+        EOR
+
+        RUN cat > /usr/local/sbin/env-dump-tables <<EOR
+        #!/usr/bin/env bash
+        function main() {
+          local db=\$${1}; shift
+          local dst=\$${db}-\$$(date +%y%m%d-%H%M)
+          mkdir -p \$${dst}
+          rm -f \$${db}
+          ln -s \$${dst} \$${db}
+          local sql="SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_TYPE LIKE 'BASE TABLE' AND TABLE_SCHEMA = '\$${db}';"
+          local table
+          for table in \$$(env-db -NBA -e "\$$sql")
+          do
+            echo "DUMPING TABLE: \$${db} \$${table} to \$${dst}/\$${table}.sql"
+            env-dump \$$@ \$${db} \$${table} > \$${dst}/\$${table}.sql
+          done
+        }
+        main "\$$@"
+        EOR
+
+        RUN chmod +x /usr/local/sbin/*
+    hostname: mysql-8-client
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}

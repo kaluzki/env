@@ -1,0 +1,25 @@
+# Prometheus monitoring overlay
+# Activate via .env:
+#   COMPOSE_FILE=docker-compose.yml:docker/prometheus.yml
+
+volumes:
+  prometheus:
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.46.0
+    container_name: prometheus
+    volumes:
+      - ./etc/prometheus.yml:/etc/prometheus.yml:ro
+      - prometheus:/data
+    # https://prometheus.io/docs/prometheus/latest/command-line/prometheus/
+    command:
+      - --log.level=warn
+      - --config.file=/etc/prometheus.yml
+      - --storage.tsdb.retention.size=256MB
+      - --web.external-url=/prometheus/
+    labels:
+      - traefik.enable=true
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}-prometheus.loadbalancer.server.port=9090
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.tls.certresolver=${ENV_PROMETHEUS_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.middlewares=${ENV_PROMETHEUS_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth}

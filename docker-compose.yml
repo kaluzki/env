@@ -24,11 +24,7 @@ volumes:
   tls:
   traefik:
   letsencrypt:
-  mail:
-  prometheus:
-  mysql-8:
   mysql-5:
-  mariadb-11:
 
 networks:
   default:
@@ -41,20 +37,6 @@ networks:
 
 services:
 
-  tunnel:
-    profiles:
-      - _
-    image: cloudflare/cloudflared
-    restart: unless-stopped
-    hostname: tunnel.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
-    networks:
-      default:
-        ipv4_address: 172.22.${ENV_NET:-0}.100
-    environment:
-      TUNNEL_TOKEN: ${ENV_TUNNEL_TOKEN:-}
-    command: tunnel run
-
-
   init:
 #    profiles: [_]
     image: smallstep/step-ca:latest
@@ -63,11 +45,10 @@ services:
       - traefik:/mnt/traefik
       - letsencrypt:/mnt/letsencrypt
       - tls:/mnt/tls
-      - mail:/mnt/mail
     entrypoint:
       - bash
       - -c
-      - mkdir -p /mnt/mail/{config,storage,state,logs} && chown step:step /mnt -R
+      - chown step:step /mnt -R
 
 
   ca:
@@ -233,171 +214,6 @@ services:
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-auth.basicauth.users=${ENV_AUTH:-admin:$$2y$$05$$yrOjlUeRyiwyOhg8mR42HuJeuQXJdZOFcwgHk3eDU5vD5E2AzyaDa}
 
 
-  prometheus:
-    profiles:
-      - _
-    image: prom/prometheus:v2.46.0
-    container_name: prometheus
-    volumes:
-      - ./etc/prometheus.yml:/etc/prometheus.yml:ro
-      - prometheus:/data
-    # https://prometheus.io/docs/prometheus/latest/command-line/prometheus/
-    command:
-      - --log.level=warn
-      - --config.file=/etc/prometheus.yml
-      - --storage.tsdb.retention.size=256MB
-      - --web.external-url=/prometheus/
-    labels:
-      - traefik.enable=true
-      - traefik.http.services.${COMPOSE_PROJECT_NAME}-prometheus.loadbalancer.server.port=9090
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.tls.certresolver=${ENV_PROMETHEUS_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-prometheus.middlewares=${ENV_PROMETHEUS_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth}
-
-  mariadb-11:
-    profiles:
-      - _
-    image: mariadb:11
-    restart: unless-stopped
-    hostname: mariadb-11.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
-    networks:
-      default:
-        ipv4_address: 172.22.${ENV_NET:-0}.102
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      - mariadb-11:/var/lib/mysql
-    environment:
-      MARIADB_USER: ${MARIADB_USER:-${MYSQL_USER:-mysql}}
-      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-${MYSQL_PASSWORD:-mysql}}
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}
-    ports:
-      - ${ENV_MARIADB11_PORT:-127.0.0.1:3306}:3306/tcp
-
-
-  mariadb-11-client:
-    <<: *db-client
-    build:
-      dockerfile_inline: |-
-        FROM mariadb:11
-        
-        RUN cat > /usr/local/sbin/env-prepare <<EOR
-        #!/usr/bin/env bash
-        cat > /tmp/my.extra.cnf <<EOF
-        [client]
-        host=mariadb-11
-        user=root
-        password=\$${MARIADB_ROOT_PASSWORD}
-        EOF
-        EOR
-
-        RUN cat > /usr/local/sbin/env-db <<EOR
-        #!/usr/bin/env bash
-        env-prepare
-        mariadb --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
-        EOR
-
-        RUN cat > /usr/local/sbin/env-dump <<EOR
-        #!/usr/bin/env bash
-        env-prepare
-        mariadb-dump --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
-        EOR
-
-        RUN cat > /usr/local/sbin/env-dump-tables <<EOR
-        #!/usr/bin/env bash
-        function main() {
-          local db=\$${1}; shift
-          local dst=\$${db}-\$$(date +%y%m%d-%H%M)
-          mkdir -p \$${dst}
-          rm -f \$${db}
-          ln -s \$${dst} \$${db}
-          local sql="SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_TYPE LIKE 'BASE TABLE' AND TABLE_SCHEMA = '\$${db}';"
-          local table
-          for table in \$$(env-db -NBA -e "\$$sql")
-          do
-            echo "DUMPING TABLE: \$${db} \$${table} to \$${dst}/\$${table}.sql"
-            env-dump \$$@ \$${db} \$${table} > \$${dst}/\$${table}.sql
-          done
-        }
-        main "\$$@"
-        EOR
-
-        RUN chmod +x /usr/local/sbin/*
-    hostname: mariadb-11-client
-    environment:
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}
-
-
-  mysql-8:
-    profiles:
-      - _
-    image: mysql:8
-    restart: unless-stopped
-    hostname: mysql-8.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
-    networks:
-      default:
-        ipv4_address: 172.22.${ENV_NET:-0}.103
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      - mysql-8:/var/lib/mysql
-    environment: *mysql-env
-    ports:
-      - ${ENV_MYSQL8_PORT:-127.0.0.3:3306}:3306/tcp
-
-
-  mysql-8-client:
-    <<: *db-client
-    build:
-      dockerfile_inline: |-
-        FROM mysql:8
-        
-        RUN cat > /usr/local/sbin/env-prepare <<EOR
-        #!/usr/bin/env bash
-        cat > /tmp/my.extra.cnf <<EOF
-        [client]
-        host=mysql-8
-        user=root
-        password=\$${MYSQL_ROOT_PASSWORD}
-        EOF
-        EOR
-
-        RUN cat > /usr/local/sbin/env-db <<EOR
-        #!/usr/bin/env bash
-        env-prepare
-        mysql --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
-        EOR
-
-        RUN cat > /usr/local/sbin/env-dump <<EOR
-        #!/usr/bin/env bash
-        env-prepare
-        mysqldump --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
-        EOR
-
-        RUN cat > /usr/local/sbin/env-dump-tables <<EOR
-        #!/usr/bin/env bash
-        function main() {
-          local db=\$${1}; shift
-          local dst=\$${db}-\$$(date +%y%m%d-%H%M)
-          mkdir -p \$${dst}
-          rm -f \$${db}
-          ln -s \$${dst} \$${db}
-          local sql="SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_TYPE LIKE 'BASE TABLE' AND TABLE_SCHEMA = '\$${db}';"
-          local table
-          for table in \$$(env-db -NBA -e "\$$sql")
-          do
-            echo "DUMPING TABLE: \$${db} \$${table} to \$${dst}/\$${table}.sql"
-            env-dump \$$@ \$${db} \$${table} > \$${dst}/\$${table}.sql
-          done
-        }
-        main "\$$@"
-        EOR
-
-        RUN chmod +x /usr/local/sbin/*
-    hostname: mysql-8-client
-    environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
-
-
   mysql-5-cert:
     profiles:
       - _
@@ -513,67 +329,3 @@ services:
 #      - --ssl-ca=/rum/tls/mysql-5-ca.crt
     ports:
       - ${ENV_MYSQL5_PORT:-127.0.0.2:3306}:3306/tcp
-
-  pma:
-    profiles:
-      - _
-    image: phpmyadmin:5
-    restart: unless-stopped
-    hostname: pma.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
-    networks:
-      default:
-        ipv4_address: 172.22.${ENV_NET:-0}.105
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-    environment:
-      <<: *mysql-env
-      MYSQL_USER: ${MYSQL_USER:-root}
-      PMA_HOSTS: mysql-5,mysql-8,mariadb-11
-      PMA_ABSOLUTE_URI: https://${ENV_PMA_TR_HOST:-${ENV_DOMAIN:-app.localhost}}${ENV_PMA_TR_PATH:-/pma}
-    #      PMA_ARBITRARY: ${PMA_ARBITRARY:-1}
-    labels:
-      - traefik.enable=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls.certresolver=${ENV_PMA_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.middlewares=${ENV_PMA_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-pma-path}
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-pma-path.stripprefix.prefixes=/pma
-
-  mailhog:
-    profiles:
-      - _
-    image: mailhog/mailhog:v1.0.1
-    restart: unless-stopped
-    hostname: mailhog.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
-    networks:
-      default:
-        ipv4_address: 172.22.${ENV_NET:-0}.106
-    labels:
-      - traefik.enable=true
-      - traefik.http.services.${COMPOSE_PROJECT_NAME}-mailhog.loadbalancer.server.port=8025
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.tls.certresolver=${ENV_MAILHOG_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.middlewares=${ENV_MAILHOG_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-mailhog-path}
-      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-mailhog-path.stripprefix.prefixes=/mailhog
-
-  mail:
-    profiles:
-      - _
-    image: mailserver/docker-mailserver:14
-    restart: unless-stopped
-    hostname: ${ENV_MAIL_DOMAIN:-mail.${ENV_DOMAIN:-app.localhost}}
-    ports:
-      - "25:${ENV_MAIL_PORT_25:-25}"
-      - "587:${ENV_MAIL_PORT_587:-587}"
-      - "465:${ENV_MAIL_PORT_465:-465}"
-      - "993:${ENV_MAIL_PORT_993:-993}"
-    volumes:
-      - letsencrypt:/etc/letsencrypt
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      # https://docker-mailserver.github.io/docker-mailserver/edge/config/advanced/optional-config/
-      - ${ENV_MAIL_VOLUME_CONFIG:-/mail/config:/tmp/docker-mailserver}
-      - ${ENV_MAIL_VOLUME_STORAGE:-/mail/storage:/var/mail}
-      - ${ENV_MAIL_VOLUME_STATE:-/mail/state:/var/mail-state}
-      - ${ENV_MAIL_VOLUME_LOGS:-/mail/logs:/var/log/mail}
-    environment: # https://docker-mailserver.github.io/docker-mailserver/edge/config/environment/
-      SSL_TYPE: ${ENV_MAIL_SSL_TYPE-letsencrypt}
-      SSL_DOMAIN: ${ENV_MAIL_DOMAIN:-mail.${ENV_DOMAIN:-app.localhost}}

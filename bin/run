@@ -5,8 +5,57 @@
 # ~/apps/env/bin/run mysql-5-client
 # cat stage_db_1/*.sql local_db_1/*.sql | env-db stage_db_1
 
-docker compose -f $(dirname "$0")/../docker-compose.yml run \
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="$ROOT_DIR/.env"
+
+read_env_var() {
+  local key="$1"
+  [[ -f "$ENV_FILE" ]] || return 0
+  local line value
+  line="$(grep -E "^[[:space:]]*${key}=" "$ENV_FILE" | tail -n 1 || true)"
+  [[ -n "$line" ]] || return 0
+  value="${line#*=}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [[ ( "$value" == \"*\" && "$value" == *\" ) || ( "$value" == \'*\' && "$value" == *\' ) ]]; then
+    value="${value:1:${#value}-2}"
+  fi
+  printf '%s' "$value"
+}
+
+compose_file="${COMPOSE_FILE:-$(read_env_var COMPOSE_FILE)}"
+path_sep="${COMPOSE_PATH_SEPARATOR:-$(read_env_var COMPOSE_PATH_SEPARATOR)}"
+path_sep="${path_sep:-:}"
+
+compose_args=()
+if [[ -n "$compose_file" ]]; then
+  IFS="$path_sep" read -r -a files <<< "$compose_file"
+  for file in "${files[@]}"; do
+    [[ -n "$file" ]] || continue
+    if [[ -f "$file" ]]; then
+      compose_args+=(-f "$file")
+    elif [[ -f "$ROOT_DIR/$file" ]]; then
+      compose_args+=(-f "$ROOT_DIR/$file")
+    else
+      echo "Warning: skipping missing compose file: $file" >&2
+    fi
+  done
+  unset COMPOSE_FILE
+fi
+
+if [[ ${#compose_args[@]} -eq 0 ]]; then
+  compose_args=(-f "$ROOT_DIR/docker-compose.yml")
+fi
+
+env_args=()
+if [[ -f "$ENV_FILE" ]]; then
+  env_args=(--env-file "$ENV_FILE")
+fi
+
+docker compose --project-directory "$ROOT_DIR" "${env_args[@]}" "${compose_args[@]}" run \
   --rm -it \
-  -u $(id -u):$(id -g) \
-  -v $(pwd):/app -w /app \
+  -u "$(id -u):$(id -g)" \
+  -v "$(pwd):/app" -w /app \
   "$@"

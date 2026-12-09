@@ -1,0 +1,18 @@
+# MailHog local dev mail catcher overlay
+# Activate via .env:
+#   COMPOSE_FILE=docker-compose.yml:docker/mailhog.yml
+
+services:
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    restart: unless-stopped
+    hostname: mailhog.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
+    networks:
+      default:
+        ipv4_address: 172.22.${ENV_NET:-0}.106
+    labels:
+      - traefik.enable=true
+      - traefik.http.services.${COMPOSE_PROJECT_NAME}-mailhog.loadbalancer.server.port=8025
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.tls.certresolver=${ENV_MAILHOG_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-mailhog.middlewares=${ENV_MAILHOG_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-mailhog-path}
+      - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-mailhog-path.stripprefix.prefixes=/mailhog

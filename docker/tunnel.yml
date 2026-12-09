@@ -1,0 +1,16 @@
+# Cloudflare Tunnel overlay
+# Activate via .env:
+#   COMPOSE_FILE=docker-compose.yml:docker/tunnel.yml
+#   ENV_TUNNEL_TOKEN=<your-tunnel-token>
+
+services:
+  tunnel:
+    image: cloudflare/cloudflared
+    restart: unless-stopped
+    hostname: tunnel.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
+    networks:
+      default:
+        ipv4_address: 172.22.${ENV_NET:-0}.100
+    environment:
+      TUNNEL_TOKEN: ${ENV_TUNNEL_TOKEN:-}
+    command: tunnel run
