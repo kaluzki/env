@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
 
-docker compose "$@" down --remove-orphans
+set -euo pipefail
+
+exec "$(dirname "${BASH_SOURCE[0]}")/compose" "$@" down --remove-orphans
