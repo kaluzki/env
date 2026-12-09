@@ -53,5 +53,12 @@ if [[ -n "$compose_file" ]]; then
   unset COMPOSE_FILE
 fi
 
+# Resolve Traefik's Docker socket: DOCKER_SOCK (env/.env) -> DOCKER_HOST -> active docker context.
+# Strips unix:// for the bind mount. Remote schemes (ssh://, tcp://) are intentionally omitted
+# and fail fast via create_host_path: false; add a unix://* guard here if remote hosts are needed later.
+docker_sock="${DOCKER_SOCK:-$(read_env_var DOCKER_SOCK)}"
+docker_sock="${docker_sock:-${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)}}"
+export DOCKER_SOCK="${docker_sock#unix://}"
+
 docker compose "${compose_args[@]}" "$@" up -d --remove-orphans
 # bin/up --profile=env
