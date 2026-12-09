@@ -1,0 +1,86 @@
+# MySQL 5 database & CLI client overlay
+# Activate via .env:
+#   COMPOSE_FILE=docker-compose.yml:docker/mysql-5.yml
+# For ARM architectures set:
+#   ENV_MYSQL5_IMAGE=biarms/mysql:5.7
+
+volumes:
+  mysql-5:
+
+services:
+  mysql-5:
+    image: ${ENV_MYSQL5_IMAGE:-mysql:5}
+    restart: unless-stopped
+    hostname: mysql-5.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
+    networks:
+      default:
+        ipv4_address: 172.22.${ENV_NET:-0}.104
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+      - mysql-5:/var/lib/mysql
+    environment:
+      MYSQL_USER: ${MYSQL_USER:-mysql}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-root}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
+    ports:
+      - ${ENV_MYSQL5_PORT:-127.0.0.2:3306}:3306/tcp
+
+  mysql-5-client:
+    profiles:
+      - _
+    command:
+      - bash
+    restart: "no"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
+    build:
+      dockerfile_inline: |-
+        FROM ${ENV_MYSQL5_IMAGE:-mysql:5}
+
+        RUN cat > /usr/local/sbin/env-prepare <<EOR
+        #!/usr/bin/env bash
+        cat > /tmp/my.extra.cnf <<EOF
+        [client]
+        host=mysql-5
+        user=root
+        password=\$${MYSQL_ROOT_PASSWORD}
+        EOF
+        EOR
+
+        RUN cat > /usr/local/sbin/env-db <<EOR
+        #!/usr/bin/env bash
+        env-prepare
+        mysql --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
+        EOR
+
+        RUN cat > /usr/local/sbin/env-dump <<EOR
+        #!/usr/bin/env bash
+        env-prepare
+        mysqldump --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
+        EOR
+
+        RUN cat > /usr/local/sbin/env-dump-tables <<EOR
+        #!/usr/bin/env bash
+        function main() {
+          local db=\$${1}; shift
+          local dst=\$${db}-\$$(date +%y%m%d-%H%M)
+          mkdir -p \$${dst}
+          rm -f \$${db}
+          ln -s \$${dst} \$${db}
+          local sql="SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_TYPE LIKE 'BASE TABLE' AND TABLE_SCHEMA = '\$${db}';"
+          local table
+          for table in \$$(env-db -NBA -e "\$$sql")
+          do
+            echo "DUMPING TABLE: \$${db} \$${table} to \$${dst}/\$${table}.sql"
+            env-dump \$$@ \$${db} \$${table} > \$${dst}/\$${table}.sql
+          done
+        }
+        main "\$$@"
+        EOR
+
+        RUN chmod +x /usr/local/sbin/*
+    hostname: mysql-5-client
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}

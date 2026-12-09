@@ -1,0 +1,112 @@
+# Local step-ca certificate authority & default TLS certificate overlay for Traefik
+# Activate via .env:
+#   COMPOSE_FILE=docker-compose.yml:docker/ca.yml
+#   ENV_CERT_RESOLVER=ca
+# Install local root CA on host:
+#   bin/install-root-ca --all
+
+volumes:
+  step:
+  tls:
+
+services:
+  init:
+    image: smallstep/step-ca:latest
+    user: root
+    volumes:
+      - traefik:/mnt/traefik
+      - letsencrypt:/mnt/letsencrypt
+      - tls:/mnt/tls
+    entrypoint:
+      - bash
+      - -c
+      - chown step:step /mnt -R
+
+  ca:
+    image: smallstep/step-ca:latest
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - step:/home/step
+    environment:
+      DOCKER_STEPCA_INIT_NAME: ${ENV_DOMAIN:-app.localhost}
+      DOCKER_STEPCA_INIT_DNS_NAMES: ca,ca.${ENV_DOMAIN:-app.localhost}
+      DOCKER_STEPCA_INIT_PASSWORD: ${ENV_PASS:-}
+      DOCKER_STEPCA_INIT_ACME: "true"
+      DOCKER_STEPCA_INIT_SSH: "true"
+      #DOCKER_STEPCA_INIT_REMOTE_MANAGEMENT: "true"
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+
+        [ -f ~/.bashrc ] || {
+        step completion bash | tee ~/.bashrc
+        # for random passwords the provisioner must be recreated
+        step ca provisioner remove admin
+        step ca provisioner add admin \
+          --create \
+          --x509-min-dur=1m \
+          --x509-max-dur=240000h \
+          --password-file=secrets/password
+        }
+
+        step-ca --password-file ~/secrets/password ~/config/ca.json
+
+  # bin/compose run --rm --entrypoint=bash default-cert
+  default-cert:
+    image: smallstep/step-ca:latest
+    restart: unless-stopped
+    depends_on:
+      ca:
+        condition: service_healthy
+    volumes:
+      - step:/home/step
+      - traefik:/traefik
+      - tls:/run/tls
+    entrypoint:
+      - bash
+      - -c
+      - |
+        set -e
+
+        [ -f /traefik/default-cert.yml ] || {
+        tee "/traefik/default-cert.yml" <<EOF
+        tls:
+          stores:
+            default:
+              defaultCertificate:
+                certFile: /run/tls/traefik.crt
+                keyFile: /run/tls/traefik.key
+        EOF
+        }
+
+        step ca certificate \
+          --force \
+          --provisioner=admin --password-file=secrets/password \
+          --not-after=240h \
+          --san="app.localhost" --san="*.app.localhost" \
+          app.localhost /run/tls/traefik.crt /run/tls/traefik.key
+
+        step ca root > /run/tls/traefik-ca.crt
+
+        step ca renew --daemon --renew-period=30s \
+          --exec="touch /traefik/default-cert.yml" \
+          /run/tls/traefik.crt /run/tls/traefik.key
+
+  traefik:
+    depends_on:
+      default-cert:
+        condition: service_healthy
+    volumes:
+      - tls:/run/tls:ro
+    environment:
+      # Local step-ca ACME resolver
+      TRAEFIK_CERTIFICATESRESOLVERS_CA_ACME_CASERVER: https://ca:9000/acme/acme/directory
+      TRAEFIK_CERTIFICATESRESOLVERS_CA_ACME_STORAGE: /letsencrypt/acme-ca.json
+      TRAEFIK_CERTIFICATESRESOLVERS_CA_ACME_TLSCHALLENGE: "true"
+      # https://doc.traefik.io/traefik/routing/overview/#rootcas
+      TRAEFIK_SERVERSTRANSPORT_ROOTCAS: /run/tls/traefik-ca.crt

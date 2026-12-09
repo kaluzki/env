@@ -1,30 +1,9 @@
-# bin/up --profile=mysql
-# bin/install-root-ca --all
-
-# ==============================================================================
-# Reusable YAML Anchors
-# ==============================================================================
-x-db-client: &db-client
-  profiles:
-    - _
-  command:
-    - bash
-  restart: "no"
-  volumes:
-    - /etc/localtime:/etc/localtime:ro
-    - /etc/timezone:/etc/timezone:ro
-
-x-mysql-env: &mysql-env
-  MYSQL_USER: ${MYSQL_USER:-mysql}
-  MYSQL_PASSWORD: ${MYSQL_PASSWORD:-root}
-  MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
+# bin/up
+# bin/install-root-ca --all  (requires docker/ca.yml in COMPOSE_FILE)
 
 volumes:
-  step:
-  tls:
   traefik:
   letsencrypt:
-  mysql-5:
 
 networks:
   default:
@@ -37,106 +16,9 @@ networks:
 
 services:
 
-  init:
-#    profiles: [_]
-    image: smallstep/step-ca:latest
-    user: root
-    volumes:
-      - traefik:/mnt/traefik
-      - letsencrypt:/mnt/letsencrypt
-      - tls:/mnt/tls
-    entrypoint:
-      - bash
-      - -c
-      - chown step:step /mnt -R
-
-
-  ca:
-#    profiles: [_]
-    image: smallstep/step-ca:latest
-    restart: unless-stopped
-    depends_on:
-      init:
-        condition: service_completed_successfully
-    volumes:
-      - step:/home/step
-    environment:
-      DOCKER_STEPCA_INIT_NAME: ${ENV_DOMAIN:-app.localhost}
-      DOCKER_STEPCA_INIT_DNS_NAMES: ca,ca.${ENV_DOMAIN:-app.localhost}
-      DOCKER_STEPCA_INIT_PASSWORD: ${ENV_PASS:-}
-      DOCKER_STEPCA_INIT_ACME: "true"
-      DOCKER_STEPCA_INIT_SSH: "true"
-#      DOCKER_STEPCA_INIT_REMOTE_MANAGEMENT: "true"
-    command:
-      - bash
-      - -c
-      - |
-        set -e
-        
-        [ -f ~/.bashrc ] || {
-        step completion bash | tee ~/.bashrc
-        # for random passwords the provisioner must be recreated 
-        step ca provisioner remove admin
-        step ca provisioner add admin \
-          --create \
-          --x509-min-dur=1m \
-          --x509-max-dur=240000h \
-          --password-file=secrets/password 
-        }
-        
-        step-ca --password-file ~/secrets/password ~/config/ca.json
-
-
-  # docker compose run --rm --entrypoint=bash default-cert
-  default-cert:
-#    profiles: [_]
-    image: smallstep/step-ca:latest
-    restart: unless-stopped
-    depends_on:
-      ca:
-        condition: service_healthy
-    volumes:
-      - step:/home/step
-      - traefik:/traefik
-      - tls:/run/tls
-    entrypoint:
-      - bash
-      - -c
-      - |
-        set -e
-        
-        [ -f /traefik/default-cert.yml ] || {
-        tee "/traefik/default-cert.yml" <<EOF
-        tls:
-          stores:
-            default:
-              defaultCertificate:
-                certFile: /run/tls/traefik.crt
-                keyFile: /run/tls/traefik.key
-        EOF
-        }
-        
-        step ca certificate \
-          --force \
-          --provisioner=admin --password-file=secrets/password \
-          --not-after=240h \
-          --san="app.localhost" --san="*.app.localhost" \
-          app.localhost /run/tls/traefik.crt /run/tls/traefik.key
-        
-        step ca root > /run/tls/traefik-ca.crt
-
-        step ca renew --daemon --renew-period=30s \
-          --exec="touch /traefik/default-cert.yml" \
-          /run/tls/traefik.crt /run/tls/traefik.key
-
-
   traefik:
-#    profiles: [_]
     image: traefik:3
     restart: unless-stopped
-    depends_on:
-      default-cert:
-        condition: service_healthy
     hostname: traefik.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
     networks:
       default:
@@ -153,11 +35,10 @@ services:
           create_host_path: false
       - traefik:/traefik
       - letsencrypt:/letsencrypt
-      - tls:/run/tls:ro
     environment:
       TZ: ${ENV_TZ:-Europe/Berlin}
-      # Static configuration via TRAEFIK_* environment variables so DNS overlays
-      # (docker/dns-cloudflare.yml, docker/dns-netcup.yml) merge cleanly.
+      # Static configuration via TRAEFIK_* environment variables so overlays
+      # (docker/ca.yml, docker/dns-cloudflare.yml, docker/dns-netcup.yml) merge cleanly.
       # https://doc.traefik.io/traefik/operations/api/
       TRAEFIK_API: "true"
       TRAEFIK_API_DASHBOARD: "true"
@@ -186,22 +67,16 @@ services:
       TRAEFIK_ENTRYPOINTS_80_HTTP_REDIRECTIONS_ENTRYPOINT_PERMANENT: "true"
       TRAEFIK_ENTRYPOINTS_443_ADDRESS: :443
       TRAEFIK_ENTRYPOINTS_443_HTTP_TLS: "true"
-      TRAEFIK_ENTRYPOINTS_443_HTTP_TLS_CERTRESOLVER: ${ENV_CERT_RESOLVER:-ca}
+      TRAEFIK_ENTRYPOINTS_443_HTTP_TLS_CERTRESOLVER: ${ENV_CERT_RESOLVER:-letsencrypt}
       # https://doc.traefik.io/traefik/https/acme/
-      # Local step-ca resolver (default)
-      TRAEFIK_CERTIFICATESRESOLVERS_CA_ACME_CASERVER: https://ca:9000/acme/acme/directory
-      TRAEFIK_CERTIFICATESRESOLVERS_CA_ACME_STORAGE: /letsencrypt/acme-ca.json
-      TRAEFIK_CERTIFICATESRESOLVERS_CA_ACME_TLSCHALLENGE: "true"
-      # Let's Encrypt HTTP-01 resolver
+      # Let's Encrypt HTTP-01 resolver (default)
       TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL: ${ENV_ACME_EMAIL:-}
       TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE: /letsencrypt/acme.json
       TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_HTTPCHALLENGE_ENTRYPOINT: "80"
-      # https://doc.traefik.io/traefik/routing/overview/#rootcas
-      TRAEFIK_SERVERSTRANSPORT_ROOTCAS: /run/tls/traefik-ca.crt
     labels:
       - traefik.enable=true
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.service=api@internal
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.tls.certresolver=${ENV_TRAEFIK_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-traefik.tls.certresolver=${ENV_TRAEFIK_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-letsencrypt}}
       # see https://doc.traefik.io/traefik/middlewares/http/stripprefixregex/
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-traefik-path.replacepathregex.regex=^/traefik/$
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-traefik-path.replacepathregex.replacement=/traefik
@@ -212,120 +87,3 @@ services:
       # escape '$' with '$$' in docker-compose.yml
       # admin/admin
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-auth.basicauth.users=${ENV_AUTH:-admin:$$2y$$05$$yrOjlUeRyiwyOhg8mR42HuJeuQXJdZOFcwgHk3eDU5vD5E2AzyaDa}
-
-
-  mysql-5-cert:
-    profiles:
-      - _
-    depends_on:
-      ca:
-        condition: service_healthy
-    image: smallstep/step-ca:latest
-    restart: unless-stopped
-    user: root
-    volumes:
-      - step:/home/step
-      - tls:/run/tls
-    entrypoint:
-      - sh
-      - -c
-      - |
-        set -e
-        
-        step ca certificate --force --provisioner=admin --password-file=secrets/password \
-        --kty=RSA \
-        --not-after=2400h \
-        mysql-5 /run/tls/mysql-5.crt /run/tls/mysql-5.key
-
-        [ -f /run/tls/mysql-5-ca.crt ] || {
-        step ca root > /run/tls/mysql-5-ca.crt
-        }
-
-        chown 999:999 /run/tls/mysql-5.crt /run/tls/mysql-5.key /run/tls/mysql-5-ca.crt
-        
-        step ca renew --daemon --renew-period=30s \
-          --exec="touch /dev/null" \
-          /run/tls/mysql-5.crt /run/tls/mysql-5.key
-
-
-  mysql-5-client:
-    <<: *db-client
-    # for arm architecture set
-    # ENV_MYSQL5_IMAGE=biarms/mysql:5.7
-    build:
-      dockerfile_inline: |-
-        FROM ${ENV_MYSQL5_IMAGE:-mysql:5}
-
-        RUN cat > /usr/local/sbin/env-prepare <<EOR
-        #!/usr/bin/env bash
-        cat > /tmp/my.extra.cnf <<EOF
-        [client]
-        host=mysql-5
-        user=root
-        password=\$${MYSQL_ROOT_PASSWORD}
-        EOF
-        EOR
-
-        RUN cat > /usr/local/sbin/env-db <<EOR
-        #!/usr/bin/env bash
-        env-prepare
-        mysql --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
-        EOR
-
-        RUN cat > /usr/local/sbin/env-dump <<EOR
-        #!/usr/bin/env bash
-        env-prepare
-        mysqldump --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
-        EOR
-
-        RUN cat > /usr/local/sbin/env-dump-tables <<EOR
-        #!/usr/bin/env bash
-        function main() {
-          local db=\$${1}; shift
-          local dst=\$${db}-\$$(date +%y%m%d-%H%M)
-          mkdir -p \$${dst}
-          rm -f \$${db}
-          ln -s \$${dst} \$${db}
-          local sql="SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_TYPE LIKE 'BASE TABLE' AND TABLE_SCHEMA = '\$${db}';"
-          local table
-          for table in \$$(env-db -NBA -e "\$$sql")
-          do
-            echo "DUMPING TABLE: \$${db} \$${table} to \$${dst}/\$${table}.sql"
-            env-dump \$$@ \$${db} \$${table} > \$${dst}/\$${table}.sql
-          done
-        }
-        main "\$$@"
-        EOR
-
-        RUN chmod +x /usr/local/sbin/*
-    hostname: mysql-5-client
-    environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}
-
-  mysql-5:
-    profiles:
-      - _
-    image: ${ENV_MYSQL5_IMAGE:-mysql:5}
-    restart: unless-stopped
-    hostname: mysql-5.${ENV_TUNNEL_NAME:-${ENV_NET:-0}}
-    networks:
-      default:
-        ipv4_address: 172.22.${ENV_NET:-0}.104
-    depends_on:
-      mysql-5-cert:
-        condition: service_healthy
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
-      - mysql-5:/var/lib/mysql
-      - tls:/run/tls
-    environment: *mysql-env
-    command:
-      - --ssl
-      - --tls-version=TLSv1.2,TLSv1.3
-      - --ssl-cert=/run/tls/mysql-5.crt
-      - --ssl-key=/run/tls/mysql-5.key
-#      - --require-secure-transport=ON
-#      - --ssl-ca=/rum/tls/mysql-5-ca.crt
-    ports:
-      - ${ENV_MYSQL5_PORT:-127.0.0.2:3306}:3306/tcp

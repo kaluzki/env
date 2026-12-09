@@ -5,7 +5,7 @@ set -o pipefail
 tmpdir=$(mktemp -d --suffix install-root-ca) || exit 1
 trap 'rm -rf -- "$tmpdir"' EXIT
 
-docker compose run -T --interactive=false --rm --no-deps --entrypoint tar ca \
+"$(dirname "${BASH_SOURCE[0]}")/compose" run -T --interactive=false --rm --no-deps --entrypoint tar ca \
   -C / -cf - usr/local/bin/step home/step/certs/root_ca.crt |
   tar --no-same-owner -xf - -C "$tmpdir" || exit 1
 

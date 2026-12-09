@@ -22,6 +22,6 @@ services:
       #PMA_ARBITRARY: ${PMA_ARBITRARY:-1}
     labels:
       - traefik.enable=true
-      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls.certresolver=${ENV_PMA_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-ca}}
+      - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.tls.certresolver=${ENV_PMA_CERT_RESOLVER:-${ENV_CERT_RESOLVER:-letsencrypt}}
       - traefik.http.routers.${COMPOSE_PROJECT_NAME}-pma.middlewares=${ENV_PMA_TR_MIDDLEWARES:-${COMPOSE_PROJECT_NAME}-auth,${COMPOSE_PROJECT_NAME}-pma-path}
       - traefik.http.middlewares.${COMPOSE_PROJECT_NAME}-pma-path.stripprefix.prefixes=/pma

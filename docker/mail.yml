@@ -2,18 +2,7 @@
 # Activate via .env:
 #   COMPOSE_FILE=docker-compose.yml:docker/mail.yml
 
-volumes:
-  mail:
-
 services:
-  init:
-    volumes:
-      - mail:/mnt/mail
-    entrypoint:
-      - bash
-      - -c
-      - mkdir -p /mnt/mail/{config,storage,state,logs} && chown step:step /mnt -R
-
   mail:
     image: mailserver/docker-mailserver:14
     restart: unless-stopped
