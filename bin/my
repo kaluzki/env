@@ -3,7 +3,8 @@
 # Examples:
 #   bin/my
 #   bin/my dump shop_db
-#   bin/my @stage dump shop_db
+#   bin/my @stage dump
+#   bin/my @stage dump ./custom-dump
 #   bin/my mysql://user:pass@host:3306/shop_db dump
 #   bin/my load shop_db
 #   bin/my @local load shop_db ./shop_db

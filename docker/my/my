@@ -16,13 +16,19 @@ usage() {
   cat <<'EOF'
 Usage:
   my [@conn | url]         Open the SQL shell
-  my [@conn | url] dump   [db] [mydumper args...]
+  my [@conn | url] dump   [db] [dir] [mydumper args...]
+  my @conn dump [dir] [mydumper args...]  When the connection URL provides the database
   my [@conn | url] load   [db] [dir|file.sql[.gz]] [myloader|mysql args...]
   my [@conn | url] sql    [db] [mysql args...]
   my [@conn | url] tables [db] [mysql args...]
   my [@conn | url] dbs    [mysql args...]
   my list
   my help
+
+Dump defaults to --sync-thread-lock-mode=NO_LOCK. Concurrent writes can make
+the dump inconsistent. Pass --sync-thread-lock-mode=MODE to override it.
+Without dir, dump names use the connection name (lower-kebab-case) or the
+database name, followed by a timestamp.
 
 Connections:
   (default)               ENV_DB_DEFAULT -> ENV_DB -> internal mariadb-11
@@ -33,7 +39,9 @@ Connections:
 Examples:
   my
   my dump shop_db
-  my @stage dump shop_db
+  my @stage dump
+  my @stage dump ./custom-dump
+  my @stage dump shop_db ./custom-dump
   my mysql://user:pass@host:3306/shop_db dump
   my load shop_db
   my @local load shop_db ./shop_db-261210-0700
@@ -182,10 +190,22 @@ write_cnf() {
 }
 
 cmd_dump() {
+  local connection="$1" dst=""
+  shift
+
   local db="$DB_NAME"
   if [[ $# -gt 0 && "$1" != -* ]]; then
-    db="$1"
-    shift
+    if [[ "$connection" == @* && -n "$db" && ( $# -eq 1 || "$2" == -* ) ]]; then
+      dst="$1"
+      shift
+    else
+      db="$1"
+      shift
+      if [[ $# -gt 0 && "$1" != -* ]]; then
+        dst="$1"
+        shift
+      fi
+    fi
   fi
 
   if [[ -z "$db" ]]; then
@@ -202,16 +222,36 @@ cmd_dump() {
     ssl_args=(--ssl)
   fi
 
-  local dst="${db}-$(date +%y%m%d-%H%M)"
-  if [[ -e "$dst" ]]; then
-    dst="${db}-$(date +%y%m%d-%H%M%S)"
+  local lock_args=(--sync-thread-lock-mode=NO_LOCK)
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --sync-thread-lock-mode|--sync-thread-lock-mode=*)
+        lock_args=()
+        break
+        ;;
+      --) break ;;
+    esac
+  done
+
+  if [[ -z "$dst" ]]; then
+    local prefix="$db"
+    if [[ "$connection" == @* ]]; then
+      prefix="${connection#@}"
+      prefix="${prefix,,}"
+      prefix="${prefix//_/-}"
+    fi
+    dst="${prefix}-$(date +%y%m%d-%H%M)"
+    if [[ -e "$dst" || -L "$dst" ]]; then
+      dst="${prefix}-$(date +%y%m%d-%H%M%S)"
+    fi
   fi
 
   echo "DUMPING: ${db} from ${DB_HOST}:${DB_PORT} -> ${dst}"
-  mydumper --defaults-extra-file="$CNF_FILE" "${ssl_args[@]}" -B "$db" -o "$dst" "$@"
+  mydumper --defaults-extra-file="$CNF_FILE" "${ssl_args[@]}" "${lock_args[@]}" -B "$db" -o "$dst" "$@"
 
-  if [[ -L "$db" || ! -e "$db" ]]; then
-    ln -sfn "$dst" "$db"
+  if [[ ! "$dst" -ef "$db" && ( -L "$db" || ! -e "$db" ) ]]; then
+    ln -sfn -- "$dst" "$db"
   fi
 }
 
@@ -349,7 +389,11 @@ main() {
       fi
       resolve_connection "$connection"
       parse_url "$RESOLVED_URL"
-      "cmd_$cmd" "$@"
+      if [[ "$cmd" == dump ]]; then
+        cmd_dump "$connection" "$@"
+      else
+        "cmd_$cmd" "$@"
+      fi
       ;;
     list) list_connections ;;
     help|-h|--help) usage ;;
