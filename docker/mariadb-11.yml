@@ -1,4 +1,4 @@
-# MariaDB 11 database & CLI client overlay
+# MariaDB 11 database overlay
 # Activate via .env:
 #   COMPOSE_FILE=docker-compose.yml:docker/mariadb-11.yml
 
@@ -18,65 +18,7 @@ services:
       - mariadb-11:/var/lib/mysql
     environment:
       MARIADB_USER: ${MARIADB_USER:-${MYSQL_USER:-mysql}}
-      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-${MYSQL_PASSWORD:-mysql}}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:-${MYSQL_PASSWORD:-root}}
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}
     ports:
       - ${ENV_MARIADB11_PORT:-127.0.0.1:3306}:3306/tcp
-
-  mariadb-11-client:
-    profiles:
-      - _
-    command:
-      - bash
-    restart: "no"
-    volumes:
-      - /etc/localtime:/etc/localtime:ro
-    build:
-      dockerfile_inline: |-
-        FROM mariadb:11
-
-        RUN cat > /usr/local/sbin/env-prepare <<EOR
-        #!/usr/bin/env bash
-        cat > /tmp/my.extra.cnf <<EOF
-        [client]
-        host=mariadb-11
-        user=root
-        password=\$${MARIADB_ROOT_PASSWORD}
-        EOF
-        EOR
-
-        RUN cat > /usr/local/sbin/env-db <<EOR
-        #!/usr/bin/env bash
-        env-prepare
-        mariadb --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
-        EOR
-
-        RUN cat > /usr/local/sbin/env-dump <<EOR
-        #!/usr/bin/env bash
-        env-prepare
-        mariadb-dump --defaults-extra-file=/tmp/my.extra.cnf "\$$@"
-        EOR
-
-        RUN cat > /usr/local/sbin/env-dump-tables <<EOR
-        #!/usr/bin/env bash
-        function main() {
-          local db=\$${1}; shift
-          local dst=\$${db}-\$$(date +%y%m%d-%H%M)
-          mkdir -p \$${dst}
-          rm -f \$${db}
-          ln -s \$${dst} \$${db}
-          local sql="SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_TYPE LIKE 'BASE TABLE' AND TABLE_SCHEMA = '\$${db}';"
-          local table
-          for table in \$$(env-db -NBA -e "\$$sql")
-          do
-            echo "DUMPING TABLE: \$${db} \$${table} to \$${dst}/\$${table}.sql"
-            env-dump \$$@ \$${db} \$${table} > \$${dst}/\$${table}.sql
-          done
-        }
-        main "\$$@"
-        EOR
-
-        RUN chmod +x /usr/local/sbin/*
-    hostname: mariadb-11-client
-    environment:
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}

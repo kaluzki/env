@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# examples
-# ~/apps/env/bin/run mariadb-11-client env-db -e"CREATE DATABASE stage_db_1"
-# ~/apps/env/bin/run mysql-8-client env-dump-tables stage_db_1
-# ~/apps/env/bin/run mysql-5-client
-# cat stage_db_1/*.sql local_db_1/*.sql | env-db stage_db_1
+# Use bin/my for database access, dumps, and imports.
 
 set -euo pipefail
 
