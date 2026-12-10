@@ -15,7 +15,6 @@ services:
         ipv4_address: 172.22.${ENV_NET:-0}.103
     volumes:
       - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
       - mysql-8:/var/lib/mysql
     environment:
       MYSQL_USER: ${MYSQL_USER:-mysql}
@@ -32,7 +31,6 @@ services:
     restart: "no"
     volumes:
       - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     build:
       dockerfile_inline: |-
         FROM mysql:8

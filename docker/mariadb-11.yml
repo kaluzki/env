@@ -15,7 +15,6 @@ services:
         ipv4_address: 172.22.${ENV_NET:-0}.102
     volumes:
       - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
       - mariadb-11:/var/lib/mysql
     environment:
       MARIADB_USER: ${MARIADB_USER:-${MYSQL_USER:-mysql}}
@@ -32,7 +31,6 @@ services:
     restart: "no"
     volumes:
       - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
     build:
       dockerfile_inline: |-
         FROM mariadb:11

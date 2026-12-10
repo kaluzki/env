@@ -15,7 +15,6 @@ services:
     volumes:
       - letsencrypt:/etc/letsencrypt
       - /etc/localtime:/etc/localtime:ro
-      - /etc/timezone:/etc/timezone:ro
       # https://docker-mailserver.github.io/docker-mailserver/edge/config/advanced/optional-config/
       - ${ENV_MAIL_VOLUME_CONFIG:-/mail/config:/tmp/docker-mailserver}
       - ${ENV_MAIL_VOLUME_STORAGE:-/mail/storage:/var/mail}
