@@ -1,16 +1,19 @@
-# Universal MySQL/MariaDB dump & load client overlay (mydumper / myloader)
-# Activate via .env (or invoke directly via bin/my):
-#   COMPOSE_FILE=docker-compose.yml:docker/my.yml
+# MySQL/MariaDB client invoked on demand by bin/my.
 
 services:
   my:
-    profiles:
-      - _
-    build: ./docker/my
+    build:
+      context: ./docker/my
+      dockerfile_inline: |-
+        FROM mydumper/mydumper:latest
+
+        RUN dnf install -y mysql-community-client && dnf clean all
+    entrypoint: [bash, /usr/local/sbin/my]
     restart: "no"
     hostname: my
     environment:
       MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}
     volumes:
+      - ./docker/my/my:/usr/local/sbin/my:ro
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
