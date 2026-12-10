@@ -1,0 +1,16 @@
+# Universal MySQL/MariaDB dump & load client overlay (mydumper / myloader)
+# Activate via .env (or invoke directly via bin/my):
+#   COMPOSE_FILE=docker-compose.yml:docker/my.yml
+
+services:
+  my:
+    profiles:
+      - _
+    build: ./docker/my
+    restart: "no"
+    hostname: my
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro

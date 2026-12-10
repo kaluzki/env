@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Universal MySQL/MariaDB dump & load wrapper (mydumper / myloader)
+# Examples:
+#   bin/my
+#   bin/my dump shop_db
+#   bin/my @stage dump shop_db
+#   bin/my mysql://user:pass@host:3306/shop_db dump
+#   bin/my load shop_db
+#   bin/my @local load shop_db ./shop_db
+#   bin/my @stage
+#   bin/my @stage tables shop_db
+#   bin/my @stage dbs
+#   bin/my list
+
+set -euo pipefail
+
+BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$BIN_DIR/.." && pwd)"
+ENV_FILE="$ROOT_DIR/.env"
+
+env_flags=()
+
+# Forward ENV_DB / ENV_DB_* from .env (unless overridden in shell env)
+if [[ -f "$ENV_FILE" ]]; then
+  while IFS= read -r line; do
+    key="${line%%=*}"
+    key="${key#"${key%%[![:space:]]*}"}"
+    key="${key%"${key##*[![:space:]]}"}"
+    [[ -n "${!key+x}" ]] && continue
+    val="${line#*=}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ ( "$val" == \"*\" && "$val" == *\" ) || ( "$val" == \'*\' && "$val" == *\' ) ]]; then
+      val="${val:1:${#val}-2}"
+    fi
+    env_flags+=(-e "${key}=${val}")
+  done < <(grep -E '^[[:space:]]*ENV_DB(_[A-Za-z0-9_]+)?=' "$ENV_FILE" || true)
+fi
+
+# Forward shell-exported ENV_DB / ENV_DB_* overrides
+while IFS= read -r var; do
+  [[ -n "$var" ]] || continue
+  env_flags+=(-e "$var")
+done < <(compgen -e | grep -E '^ENV_DB(_|$)' || true)
+
+tty_flags=()
+if [[ ! -t 0 || ! -t 1 ]]; then
+  tty_flags=(-T)
+fi
+
+user_flags=()
+if [[ "$(docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)" != *rootless* ]]; then
+  user_flags=(-u "$(id -u):$(id -g)")
+fi
+
+exec "$BIN_DIR/compose" -f "$ROOT_DIR/docker/my.yml" run \
+  --rm --no-deps "${tty_flags[@]}" \
+  "${env_flags[@]}" \
+  "${user_flags[@]}" \
+  -v "$(pwd):/app" -w /app \
+  my "$@"

@@ -1,0 +1,364 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+DEFAULT_INTERNAL_URL="mysql://root:${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}@mariadb-11:3306"
+CNF_FILE=""
+
+cleanup() {
+  if [[ -n "${CNF_FILE:-}" ]]; then
+    rm -f "$CNF_FILE"
+  fi
+}
+trap cleanup EXIT
+
+usage() {
+  cat <<'EOF'
+Usage:
+  my [@conn | url]         Open the SQL shell
+  my [@conn | url] dump   [db] [mydumper args...]
+  my [@conn | url] load   [db] [dir|file.sql[.gz]] [myloader|mysql args...]
+  my [@conn | url] sql    [db] [mysql args...]
+  my [@conn | url] tables [db] [mysql args...]
+  my [@conn | url] dbs    [mysql args...]
+  my list
+  my help
+
+Connections:
+  (default)               ENV_DB_DEFAULT -> ENV_DB -> internal mariadb-11
+  @name                   ENV_DB_<NAME> (case-insensitive, '-' -> '_')
+  mysql://... / mariadb://...
+                          Direct URI: mysql://user:pass@host[:port][/db][?ssl=1&socket=...]
+
+Examples:
+  my
+  my dump shop_db
+  my @stage dump shop_db
+  my mysql://user:pass@host:3306/shop_db dump
+  my load shop_db
+  my @local load shop_db ./shop_db-261210-0700
+  my @local load shop_db ./backup.sql
+  my @stage
+  my @local sql shop_db -e "SELECT COUNT(*) FROM users"
+  my @stage tables shop_db
+  my @stage dbs
+EOF
+}
+
+urldecode() {
+  local s="$1" out="" hex
+  while [[ "$s" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
+    out+="${BASH_REMATCH[1]}"
+    printf -v hex "\\x${BASH_REMATCH[2]}"
+    out+="$(printf '%b' "$hex")"
+    s="${BASH_REMATCH[3]}"
+  done
+  printf '%s' "${out}${s}"
+}
+
+mask_url() {
+  local url="$1"
+  if [[ "$url" =~ ^([a-zA-Z0-9+.-]+://)([^/@:]+):([^/@]*)@(.*)$ ]]; then
+    printf '%s%s:***@%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[4]}"
+  else
+    printf '%s' "$url"
+  fi
+}
+
+list_connections() {
+  local default_url="${ENV_DB_DEFAULT:-${ENV_DB:-$DEFAULT_INTERNAL_URL}}"
+  printf '  %-16s %s\n' "(default)" "$(mask_url "$default_url")"
+
+  local var name
+  while IFS= read -r var; do
+    [[ -n "$var" ]] || continue
+    name="${var#ENV_DB_}"
+    name="${name,,}"
+    printf '  @%-15s %s\n' "$name" "$(mask_url "${!var}")"
+  done < <(compgen -v ENV_DB_ | sort || true)
+}
+
+resolve_connection() {
+  local token="${1:-}"
+
+  if [[ "$token" == mysql://* || "$token" == mariadb://* ]]; then
+    RESOLVED_URL="$token"
+  elif [[ "$token" == @* ]]; then
+    local raw_name="${token#@}"
+    if [[ -z "$raw_name" ]]; then
+      echo "Error: empty connection name '@'" >&2
+      exit 1
+    fi
+    local var_name="ENV_DB_${raw_name^^}"
+    var_name="${var_name//-/_}"
+    if [[ -z "${!var_name:-}" ]]; then
+      echo "Error: connection '$token' not found (expected env var $var_name)" >&2
+      echo "Available connections:" >&2
+      list_connections >&2
+      exit 1
+    fi
+    RESOLVED_URL="${!var_name}"
+  else
+    RESOLVED_URL="${ENV_DB_DEFAULT:-${ENV_DB:-$DEFAULT_INTERNAL_URL}}"
+  fi
+}
+
+parse_url() {
+  local url="$1"
+  if [[ "$url" != mysql://* && "$url" != mariadb://* ]]; then
+    echo "Error: unsupported connection URL (expected mysql:// or mariadb://): $(mask_url "$url")" >&2
+    exit 1
+  fi
+
+  local rest="${url#*://}"
+  local query="" authority="" userinfo="" hostport=""
+
+  if [[ "$rest" == *\?* ]]; then
+    query="${rest#*\?}"
+    rest="${rest%%\?*}"
+  fi
+
+  DB_NAME=""
+  if [[ "$rest" == */* ]]; then
+    DB_NAME="$(urldecode "${rest#*/}")"
+    authority="${rest%%/*}"
+  else
+    authority="$rest"
+  fi
+
+  DB_USER=""
+  DB_PASS=""
+  if [[ "$authority" == *@* ]]; then
+    userinfo="${authority%@*}"
+    hostport="${authority##*@}"
+    if [[ "$userinfo" == *:* ]]; then
+      DB_USER="$(urldecode "${userinfo%%:*}")"
+      DB_PASS="$(urldecode "${userinfo#*:}")"
+    else
+      DB_USER="$(urldecode "$userinfo")"
+    fi
+  else
+    hostport="$authority"
+  fi
+
+  if [[ "$hostport" == *:* ]]; then
+    DB_HOST="${hostport%:*}"
+    DB_PORT="${hostport##*:}"
+  else
+    DB_HOST="$hostport"
+    DB_PORT="3306"
+  fi
+
+  DB_SSL=""
+  DB_SOCKET=""
+  if [[ -n "$query" ]]; then
+    local pair key val
+    IFS='&' read -r -a pairs <<< "$query"
+    for pair in "${pairs[@]}"; do
+      [[ -n "$pair" ]] || continue
+      key="${pair%%=*}"
+      val="${pair#*=}"
+      [[ "$pair" == *=* ]] || val="1"
+      case "$key" in
+        ssl) DB_SSL="$val" ;;
+        socket) DB_SOCKET="$(urldecode "$val")" ;;
+      esac
+    done
+  fi
+}
+
+write_cnf() {
+  local cnf="$1"
+  local esc_pass="${DB_PASS//\\/\\\\}"
+  esc_pass="${esc_pass//\"/\\\"}"
+  {
+    echo "[client]"
+    if [[ -n "$DB_HOST" ]]; then echo "host=${DB_HOST}"; fi
+    if [[ -n "$DB_PORT" ]]; then echo "port=${DB_PORT}"; fi
+    if [[ -n "$DB_USER" ]]; then echo "user=${DB_USER}"; fi
+    if [[ -n "$DB_PASS" ]]; then echo "password=\"${esc_pass}\""; fi
+    if [[ -n "$DB_SOCKET" ]]; then echo "socket=${DB_SOCKET}"; fi
+  } > "$cnf"
+}
+
+cmd_dump() {
+  local db="$DB_NAME"
+  if [[ $# -gt 0 && "$1" != -* ]]; then
+    db="$1"
+    shift
+  fi
+
+  if [[ -z "$db" ]]; then
+    echo "Error: database name required (pass as argument or include /db in connection URL)" >&2
+    exit 1
+  fi
+
+  CNF_FILE="$(mktemp /tmp/my.XXXXXX.cnf)"
+  chmod 600 "$CNF_FILE"
+  write_cnf "$CNF_FILE"
+
+  local ssl_args=()
+  if [[ "$DB_SSL" == "1" || "$DB_SSL" == "true" ]]; then
+    ssl_args=(--ssl)
+  fi
+
+  local dst="${db}-$(date +%y%m%d-%H%M)"
+  if [[ -e "$dst" ]]; then
+    dst="${db}-$(date +%y%m%d-%H%M%S)"
+  fi
+
+  echo "DUMPING: ${db} from ${DB_HOST}:${DB_PORT} -> ${dst}"
+  mydumper --defaults-extra-file="$CNF_FILE" "${ssl_args[@]}" -B "$db" -o "$dst" "$@"
+
+  if [[ -L "$db" || ! -e "$db" ]]; then
+    ln -sfn "$dst" "$db"
+  fi
+}
+
+mysql_ssl_args() {
+  MYSQL_SSL_ARGS=()
+  if [[ "$DB_SSL" == "1" || "$DB_SSL" == "true" ]]; then
+    MYSQL_SSL_ARGS=(--ssl-mode=REQUIRED)
+  elif [[ "$DB_SSL" == "0" || "$DB_SSL" == "false" ]]; then
+    MYSQL_SSL_ARGS=(--ssl-mode=DISABLED)
+  fi
+}
+
+cmd_load() {
+  local db="$DB_NAME"
+  local src=""
+
+  if [[ $# -gt 0 && "$1" != -* ]]; then
+    if [[ -n "$db" && ( "$1" == */* || -e "$1" ) && ( $# -eq 1 || "${2:-}" == -* ) ]]; then
+      src="$1"
+      shift
+    else
+      db="$1"
+      shift
+      if [[ $# -gt 0 && "$1" != -* ]]; then
+        src="$1"
+        shift
+      fi
+    fi
+  fi
+
+  if [[ -z "$db" ]]; then
+    echo "Error: database name required (pass as argument or include /db in connection URL)" >&2
+    exit 1
+  fi
+
+  src="${src:-$db}"
+  if [[ ! -e "$src" ]]; then
+    echo "Error: dump path not found: $src" >&2
+    exit 1
+  fi
+
+  CNF_FILE="$(mktemp /tmp/my.XXXXXX.cnf)"
+  chmod 600 "$CNF_FILE"
+  write_cnf "$CNF_FILE"
+
+  if [[ -d "$src" ]]; then
+    local ssl_args=()
+    if [[ "$DB_SSL" == "1" || "$DB_SSL" == "true" ]]; then
+      ssl_args=(--ssl)
+    fi
+
+    echo "LOADING (myloader): ${src} -> ${db} on ${DB_HOST}:${DB_PORT}"
+    myloader --defaults-extra-file="$CNF_FILE" "${ssl_args[@]}" -B "$db" -d "$src" -o "$@"
+  elif [[ "$src" == *.gz ]]; then
+    mysql_ssl_args
+    echo "LOADING (sql.gz): ${src} -> ${db} on ${DB_HOST}:${DB_PORT}"
+    gzip -dc "$src" | mysql --defaults-extra-file="$CNF_FILE" "${MYSQL_SSL_ARGS[@]}" "$db" "$@"
+  else
+    mysql_ssl_args
+    echo "LOADING (sql): ${src} -> ${db} on ${DB_HOST}:${DB_PORT}"
+    mysql --defaults-extra-file="$CNF_FILE" "${MYSQL_SSL_ARGS[@]}" "$db" "$@" < "$src"
+  fi
+}
+
+cmd_sql() {
+  local db="$DB_NAME"
+  if [[ $# -gt 0 && "$1" != -* ]]; then
+    db="$1"
+    shift
+  fi
+
+  CNF_FILE="$(mktemp /tmp/my.XXXXXX.cnf)"
+  chmod 600 "$CNF_FILE"
+  write_cnf "$CNF_FILE"
+  mysql_ssl_args
+
+  local db_args=()
+  if [[ -n "$db" ]]; then
+    db_args=("$db")
+  fi
+
+  mysql --defaults-extra-file="$CNF_FILE" "${MYSQL_SSL_ARGS[@]}" "${db_args[@]}" "$@"
+}
+
+cmd_tables() {
+  local db="$DB_NAME"
+  if [[ $# -gt 0 && "$1" != -* ]]; then
+    db="$1"
+    shift
+  fi
+
+  if [[ -z "$db" ]]; then
+    echo "Error: database name required (pass as argument or include /db in connection URL)" >&2
+    exit 1
+  fi
+
+  CNF_FILE="$(mktemp /tmp/my.XXXXXX.cnf)"
+  chmod 600 "$CNF_FILE"
+  write_cnf "$CNF_FILE"
+  mysql_ssl_args
+
+  mysql --defaults-extra-file="$CNF_FILE" "${MYSQL_SSL_ARGS[@]}" -NBA "$db" -e "SHOW TABLES;" "$@"
+}
+
+cmd_dbs() {
+  CNF_FILE="$(mktemp /tmp/my.XXXXXX.cnf)"
+  chmod 600 "$CNF_FILE"
+  write_cnf "$CNF_FILE"
+  mysql_ssl_args
+
+  mysql --defaults-extra-file="$CNF_FILE" "${MYSQL_SSL_ARGS[@]}" -NBA -e "SHOW DATABASES;" "$@"
+}
+
+main() {
+  local connection=""
+  case "${1:-}" in
+    @*|mysql://*|mariadb://*)
+      connection="$1"
+      shift
+      ;;
+  esac
+
+  local cmd="${1:-sql}"
+  if (( $# > 0 )); then shift; fi
+
+  case "$cmd" in
+    dump|load|sql|tables|dbs)
+      if [[ -z "$connection" ]]; then
+        case "${1:-}" in
+          @*|mysql://*|mariadb://*)
+            echo "Error: specify the connection before '$cmd': my [@conn | url] $cmd ..." >&2
+            exit 1
+            ;;
+        esac
+      fi
+      resolve_connection "$connection"
+      parse_url "$RESOLVED_URL"
+      "cmd_$cmd" "$@"
+      ;;
+    list) list_connections ;;
+    help|-h|--help) usage ;;
+    *)
+      echo "Error: unknown command '$cmd'" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"
