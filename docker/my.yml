@@ -11,8 +11,6 @@ services:
     entrypoint: [bash, /usr/local/sbin/my]
     restart: "no"
     hostname: my
-    environment:
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}
     volumes:
       - ./docker/my/my:/usr/local/sbin/my:ro
       - /etc/localtime:/etc/localtime:ro

@@ -18,10 +18,28 @@ set -euo pipefail
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$BIN_DIR/.." && pwd)"
 ENV_FILE="$ROOT_DIR/.env"
+compose="$BIN_DIR/compose"
 
-env_flags=()
+# Read the Compose configuration and return services declaring TCP port 3306.
+detect_database_services() {
+  jq -r '
+    def exposes_mysql:
+      tostring
+      | capture("^(?<first>[0-9]+)(?:-(?<last>[0-9]+))?(?:/tcp)?$")
+      | (.first | tonumber) <= 3306 and ((.last // .first) | tonumber) >= 3306;
+    .services | to_entries[]
+    | select(any(.value.ports[]?; .target == 3306 and (.protocol // "tcp") == "tcp")
+          or any(.value.expose[]?; exposes_mysql))
+    | .key
+  '
+}
 
-# Forward ENV_DB / ENV_DB_* from .env (unless overridden in shell env)
+run_flags=(--rm --no-deps)
+
+# Allocate a TTY only when both stdin and stdout are terminals.
+[[ -t 0 && -t 1 ]] || run_flags+=(-T)
+
+# Forward named ENV_DB_* connections from .env unless overridden in the shell.
 if [[ -f "$ENV_FILE" ]]; then
   while IFS= read -r line; do
     key="${line%%=*}"
@@ -31,32 +49,71 @@ if [[ -f "$ENV_FILE" ]]; then
     val="${line#*=}"
     val="${val#"${val%%[![:space:]]*}"}"
     val="${val%"${val##*[![:space:]]}"}"
-    if [[ ( "$val" == \"*\" && "$val" == *\" ) || ( "$val" == \'*\' && "$val" == *\' ) ]]; then
+    [[ ( "$val" == \"*\" && "$val" == *\" ) || ( "$val" == \'*\' && "$val" == *\' ) ]] &&
       val="${val:1:${#val}-2}"
-    fi
-    env_flags+=(-e "${key}=${val}")
-  done < <(grep -E '^[[:space:]]*ENV_DB(_[A-Za-z0-9_]+)?=' "$ENV_FILE" || true)
+    run_flags+=(-e "${key}=${val}")
+  done < <(grep -E '^[[:space:]]*ENV_DB_[A-Za-z0-9_]+=' "$ENV_FILE" || true)
 fi
 
-# Forward shell-exported ENV_DB / ENV_DB_* overrides
+# Forward shell-exported ENV_DB_* connections.
 while IFS= read -r var; do
   [[ -n "$var" ]] || continue
-  env_flags+=(-e "$var")
-done < <(compgen -e | grep -E '^ENV_DB(_|$)' || true)
+  run_flags+=(-e "$var")
+done < <(compgen -e | grep -E '^ENV_DB_[A-Za-z0-9_]+$' || true)
 
-tty_flags=()
-if [[ ! -t 0 || ! -t 1 ]]; then
-  tty_flags=(-T)
-fi
+# Discover local databases and select the service for this invocation.
+local_services=""
+default_service=""
+selected_service=""
+first_arg="${1:-sql}"
+case "$first_arg" in
+  sql|dump|load|tables|dbs|list|@*)
+    compose_config="$("$compose" config --format json)"
+    local_services="$(detect_database_services <<< "$compose_config")"
+    if [[ "$local_services" != *$'\n'* ]]; then
+      default_service="$local_services"
+    elif [[ "$first_arg" != @* ]]; then
+      # Consider only running databases that are in the active Compose configuration.
+      running="$("$compose" ps --status running --services)"
+      running_databases="$(grep -xFf <(printf '%s\n' "$local_services") <<< "$running" | sort -u || true)"
+      [[ "$running_databases" == *$'\n'* ]] || default_service="$running_databases"
+    fi
 
-user_flags=()
-if [[ "$(docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)" != *rootless* ]]; then
-  user_flags=(-u "$(id -u):$(id -g)")
-fi
+    if [[ "$first_arg" == @* ]]; then
+      name="${first_arg#@}"
+      name="${name,,}"
+      while IFS= read -r candidate; do
+        if [[ "${candidate,,}" == "$name" ]]; then
+          selected_service="$candidate"
+          break
+        fi
+        [[ "${candidate,,}" == "${name//_/-}" ]] || continue
+        selected_service="$candidate"
+      done <<< "$local_services"
+    else
+      selected_service="$default_service"
+    fi
 
-exec "$BIN_DIR/compose" -f "$ROOT_DIR/docker/my.yml" run \
-  --rm --no-deps "${tty_flags[@]}" \
-  "${env_flags[@]}" \
-  "${user_flags[@]}" \
-  -v "$(pwd):/app" -w /app \
-  my "$@"
+    # Forward only the selected service's password, without putting it in the command line.
+    if [[ -n "$selected_service" && "$first_arg" != list ]]; then
+      MY_LOCAL_DB_PASSWORD="$(jq -r --arg service "$selected_service" '
+        .services[$service].environment
+        | .MARIADB_ROOT_PASSWORD // .MYSQL_ROOT_PASSWORD // "root"
+      ' <<< "$compose_config")"
+      export MY_LOCAL_DB_PASSWORD
+      run_flags+=(-e MY_LOCAL_DB_PASSWORD)
+    fi
+    unset compose_config
+    ;;
+esac
+run_flags+=(-e "MY_LOCAL_DB_SERVICES=$local_services" -e "MY_DEFAULT_DB_SERVICE=$default_service")
+run_flags+=(-e "MY_LOCAL_DB_SERVICE=$selected_service")
+
+# Use the host UID and GID with rootful Docker to keep bind-mounted files writable.
+[[ "$(docker info --format '{{.SecurityOptions}}' 2>/dev/null || true)" == *rootless* ]] ||
+  run_flags+=(-u "$(id -u):$(id -g)")
+
+# Use the caller's working directory for dumps and imports.
+run_flags+=(-v "$(pwd):/app" -w /app)
+
+exec "$compose" -f "$ROOT_DIR/docker/my.yml" run "${run_flags[@]}" my "$@"

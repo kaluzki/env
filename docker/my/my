@@ -2,7 +2,6 @@
 
 set -euo pipefail
 
-DEFAULT_INTERNAL_URL="mysql://root:${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-${MYSQL_PASSWORD:-root}}}@mariadb-11:3306"
 CNF_FILE=""
 
 cleanup() {
@@ -31,8 +30,8 @@ Without dir, dump names use the connection name (lower-kebab-case) or the
 database name, followed by a timestamp.
 
 Connections:
-  (default)               ENV_DB_DEFAULT -> ENV_DB -> internal mariadb-11
-  @name                   ENV_DB_<NAME> (case-insensitive, '-' -> '_')
+  (default)               Detected Compose database
+  @name                   ENV_DB_<NAME> or detected Compose service (case-insensitive)
   mysql://... / mariadb://...
                           Direct URI: mysql://user:pass@host[:port][/db][?ssl=1&socket=...]
 
@@ -74,10 +73,20 @@ mask_url() {
 }
 
 list_connections() {
-  local default_url="${ENV_DB_DEFAULT:-${ENV_DB:-$DEFAULT_INTERNAL_URL}}"
-  printf '  %-16s %s\n' "(default)" "$(mask_url "$default_url")"
+  local default_url="(no unambiguous default)"
+  [[ -n "${MY_DEFAULT_DB_SERVICE:-}" ]] &&
+    default_url="mysql://root@${MY_DEFAULT_DB_SERVICE}:3306"
+  printf '  %-16s %s\n' "(default)" "$default_url"
 
-  local var name
+  local var name service
+  while IFS= read -r service; do
+    [[ -n "$service" ]] || continue
+    var="ENV_DB_${service^^}"
+    var="${var//[-.]/_}"
+    [[ -n "${!var:-}" ]] && continue
+    printf '  %-16s mysql://root@%s:3306\n' "@$service" "$service"
+  done <<< "${MY_LOCAL_DB_SERVICES:-}"
+
   while IFS= read -r var; do
     [[ -n "$var" ]] || continue
     name="${var#ENV_DB_}"
@@ -88,26 +97,43 @@ list_connections() {
 
 resolve_connection() {
   local token="${1:-}"
+  local service="" url=""
 
   if [[ "$token" == mysql://* || "$token" == mariadb://* ]]; then
-    RESOLVED_URL="$token"
+    url="$token"
   elif [[ "$token" == @* ]]; then
     local raw_name="${token#@}"
-    if [[ -z "$raw_name" ]]; then
-      echo "Error: empty connection name '@'" >&2
+    if [[ ! "$raw_name" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+      echo "Error: invalid connection name '$token'" >&2
       exit 1
     fi
     local var_name="ENV_DB_${raw_name^^}"
-    var_name="${var_name//-/_}"
-    if [[ -z "${!var_name:-}" ]]; then
-      echo "Error: connection '$token' not found (expected env var $var_name)" >&2
-      echo "Available connections:" >&2
+    var_name="${var_name//[-.]/_}"
+    if [[ -n "${!var_name:-}" ]]; then
+      url="${!var_name}"
+    else
+      service="${MY_LOCAL_DB_SERVICE:-}"
+      if [[ -z "$service" ]]; then
+        echo "Error: connection '$token' not found (expected env var $var_name)" >&2
+        echo "Available connections:" >&2
+        list_connections >&2
+        exit 1
+      fi
+    fi
+  else
+    service="${MY_LOCAL_DB_SERVICE:-}"
+    if [[ -z "$service" ]]; then
+      echo "Error: no unambiguous Compose database. Select a connection explicitly." >&2
       list_connections >&2
       exit 1
     fi
-    RESOLVED_URL="${!var_name}"
+  fi
+
+  if [[ -n "$service" ]]; then
+    parse_url "mysql://root@$service:3306"
+    DB_PASS="${MY_LOCAL_DB_PASSWORD:-}"
   else
-    RESOLVED_URL="${ENV_DB_DEFAULT:-${ENV_DB:-$DEFAULT_INTERNAL_URL}}"
+    parse_url "$url"
   fi
 }
 
@@ -388,7 +414,6 @@ main() {
         esac
       fi
       resolve_connection "$connection"
-      parse_url "$RESOLVED_URL"
       if [[ "$cmd" == dump ]]; then
         cmd_dump "$connection" "$@"
       else
